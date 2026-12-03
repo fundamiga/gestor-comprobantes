@@ -83,17 +83,24 @@ export function extraerNumeroConsecutivo(rawTexto: string, tipoId: string): numb
   let t = rawTexto;
   // Eliminar extensión
   t = t.replace(/\.[a-zA-Z0-9]+$/i, "");
-  // Eliminar fechas completas: 2026-01-15, 15-01-2026, 2026_01_15, etc.
+
+  // 1. Extracción directa por prefijo contable (evita confundir consecutivos 1900-2039 con años!)
+  const directMatch =
+    t.match(/CC[-_\s]*9901[-_\s]+(\d+)/i) ||
+    t.match(/CC[-_\s]*(?:11|10|9|6|1)[-_\s]+(\d+)/i) ||
+    t.match(/\bDS[-_\s]+(\d+)/i) ||
+    t.match(/(?:Factura[-_\s]*)?FV[-_\s]*(?:2[-_\s]+)?(\d+)/i) ||
+    t.match(/\bNC[-_\s]*(?:2[-_\s]+)?(\d+)/i) ||
+    t.match(/\bCE[-_\s]+(\d+)/i);
+  if (directMatch) {
+    return parseInt(directMatch[1], 10);
+  }
+
+  // 2. Fallback sin prefijo: eliminar fechas y años antes de tomar el primer número
   t = t.replace(/\b\d{4}[-_/.]\d{1,2}[-_/.]\d{1,2}\b/g, "");
   t = t.replace(/\b\d{1,2}[-_/.]\d{1,2}[-_/.]\d{4}\b/g, "");
-  // Eliminar años estándar de 4 dígitos (1990 - 2039)
   t = t.replace(/\b(19\d\d|20[2-3]\d)\b/g, "");
 
-  // Eliminar prefijos comunes de comprobantes contables con guiones/guion bajo/espacios
-  t = t.replace(/CC[-_\s]*(?:10|9|6|1)(?=[^0-9]|$)/gi, "");
-  t = t.replace(/DS[-_\s]*/gi, "");
-  t = t.replace(/FV[-_\s]*/gi, "");
-  t = t.replace(/CE[-_\s]*/gi, "");
   // Eliminar variantes directas de tipoId
   t = t.replace(new RegExp(tipoId.replace(/(\d+)/, '[-_\\s]*$1'), 'gi'), "");
   t = t.replace(new RegExp(tipoId, 'gi'), "");
@@ -172,7 +179,7 @@ export function analizarConsecutivos(periodo: Periodo): Record<string, AlertaCon
       const archivos = lote.documentos[tipo.id] || [];
       if (archivos.length === 0) return;
 
-      const esGrupo = tipo.minArchivos && tipo.minArchivos >= 1 && tipo.id !== "CC1" && tipo.id !== "FV";
+      const esGrupo = typeof tipo.minArchivos === "number" && tipo.minArchivos >= 2;
 
       if (esGrupo) {
         // Por parejas: extraemos un solo número por cada grupo/pareja
@@ -263,6 +270,86 @@ export function analizarConsecutivos(periodo: Periodo): Record<string, AlertaCon
   });
 
   return resultados;
+}
+
+export interface SaltoIntermensual {
+  tipoId: string;
+  tipoLabel: string;
+  desdePeriodo: string;
+  hastaPeriodo: string;
+  cierreAnterior: number;
+  aperturaActual: number;
+  faltantesCount: number;
+  rangoFaltante: string;
+  solapamiento: boolean;
+}
+
+/**
+ * Analiza la continuidad numérica ENTRE meses consecutivos para todos los tipos con secuencia.
+ */
+export function analizarContinuidadIntermensual(
+  periodos: Periodo[],
+  mesesNombres: string[]
+): SaltoIntermensual[] {
+  const ordenados = [...periodos].sort((a, b) => a.anio - b.anio || a.mes - b.mes);
+  const porPeriodo = ordenados.map((p) => ({
+    periodo: p,
+    nombre: `${mesesNombres[p.mes] ?? `Mes ${p.mes + 1}`} ${p.anio}`,
+    consecutivos: analizarConsecutivos(p),
+  }));
+
+  const tiposSecuenciales = ["CC1", "CC9", "CC10", "CC11", "CC6", "DS", "FV", "TD", "NC"];
+  const saltos: SaltoIntermensual[] = [];
+
+  for (const tipoId of tiposSecuenciales) {
+    const tipoDef = TIPOS_DOCUMENTO.find((t) => t.id === tipoId);
+    let prev: { nombre: string; max: number } | null = null;
+
+    for (const item of porPeriodo) {
+      const info = item.consecutivos[tipoId];
+      if (!info || !info.presentes || info.presentes.length === 0) continue;
+      const minActual = Math.min(...info.presentes);
+      const maxActual = Math.max(...info.presentes);
+
+      if (prev) {
+        if (minActual > prev.max + 1) {
+          const faltantesCount = minActual - prev.max - 1;
+          const inicioFalta = prev.max + 1;
+          const finFalta = minActual - 1;
+          saltos.push({
+            tipoId,
+            tipoLabel: tipoDef?.label || tipoId,
+            desdePeriodo: prev.nombre,
+            hastaPeriodo: item.nombre,
+            cierreAnterior: prev.max,
+            aperturaActual: minActual,
+            faltantesCount,
+            rangoFaltante:
+              inicioFalta === finFalta
+                ? `${inicioFalta}`
+                : `${inicioFalta} al ${finFalta}`,
+            solapamiento: false,
+          });
+        } else if (minActual <= prev.max) {
+          saltos.push({
+            tipoId,
+            tipoLabel: tipoDef?.label || tipoId,
+            desdePeriodo: prev.nombre,
+            hastaPeriodo: item.nombre,
+            cierreAnterior: prev.max,
+            aperturaActual: minActual,
+            faltantesCount: 0,
+            rangoFaltante: `Solapamiento (cerró en ${prev.max} y abrió en ${minActual})`,
+            solapamiento: true,
+          });
+        }
+      }
+
+      prev = { nombre: item.nombre, max: maxActual };
+    }
+  }
+
+  return saltos;
 }
 
 /** Conversión de un valor numérico a letras en español */

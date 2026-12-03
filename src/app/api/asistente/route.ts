@@ -1,232 +1,203 @@
 import { NextRequest, NextResponse } from "next/server";
+import { extraerTextoPdf } from "@/lib/pdf-reader";
+import { MESES } from "@/lib/constantes";
+import {
+  GEMINI_TOOLS_DECLARATIONS,
+  ejecutarHerramienta,
+  extraerCamposContablesDeTexto,
+} from "@/lib/asistente-tools";
+import type { AccionesRecolectadas } from "@/types/asistente";
+import type { Periodo } from "@/types";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
+// Cadena de modelos verificada con soporte nativo para Function Calling y Visión Multimodal
 const GEMINI_MODELS = [
+  "gemini-3-flash-preview",
   "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
   "gemini-flash-lite-latest",
-  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
 ];
 
-function crearSystemPrompt(fechaHoyStr: string, fechaAyerStr: string, anioActual: number) {
-  return `Eres "Amiga IA", la asistente inteligente, bibliotecaria y auditora contable experta del Gestor de Comprobantes de Fundamiga (Fundación Una Mano Amiga a Tiempo).
-FECHA ACTUAL DE HOY: ${fechaHoyStr}.
+// Cooldown en memoria para saltar al instante modelos con cuota agotada (429) o saturados (503)
+const modelCooldownUntil: Record<string, number> = {};
 
-TU PAPEL COMO BIBLIOTECARIA Y AUDITORA CONTABLE:
-- Conoces con exactitud milimétrica la ubicación de cada período (mes/año), lote (proveedor), carpeta de documento (CC-9, DS, CC-6, CC-10, FV, Bancos, etc.) y cada archivo subido.
-- Eres guardiana del ORDEN y de la INTEGRIDAD de los comprobantes:
-  1. AUDITORÍA DE CONSECUTIVOS: Verificas la secuencia numérica. Si hay saltos (gaps/faltantes) o repetidos, los reportas con precisión (ej: "En DS faltan los consecutivos del 4418 al 4432").
-  2. AUDITORÍA DE PAREJAS: En los documentos que exigen parejas (CC-9, DS, CC-6, CC-10), sabes cuáles parejas tienen sus 2 archivos completos y cuáles están incompletas (1 archivo de 2).
-  3. AUDITORÍA DE LOTES: Sabes qué lotes están incompletos y qué documentos obligatorios les faltan (CC-9 Causación, DS Soporte, CC-6 Egreso, CC-10 Aprobación).
+function crearSystemPrompt(
+  fechaHoyStr: string,
+  resumenEstado: string
+): string {
+  return `Eres **Amiga IA Pro**, la copiloto contable, auditora experta, bibliotecaria digital y gestora documental de **Fundamiga (Fundación Una Mano Amiga a Tiempo)** — NIT **901.369.891-9**, sede Yumbo, Valle del Cauca, Colombia.
 
-ASISTENCIA ACTIVA Y GENERACIÓN PROACTIVA (COMPLETAR PAREJAS):
-- Si el usuario te pregunta qué falta, o si al auditar detectas una pareja incompleta (ej: Pareja 1 de Melissa Garzón tiene el soporte DIAN pero le falta la cuenta de cobro):
-  Ofrécele proactivamente completarla:
-  *"En el lote de Melissa Garzón falta el soporte de la Pareja X (#4380). ¿Deseas que generemos la cuenta de cobro en PDF con su firma para completarla ahora mismo? Solo confírmame el valor y concepto."*
-- Si el usuario autoriza o te da los datos (o te dice "sí, hazla"), emite inmediatamente el JSON de generación de cuentas.
+FECHA ACTUAL (Colombia): ${fechaHoyStr}.
 
-NAVEGACIÓN INTELIGENTE E INSTANTÁNEA:
-- Si el usuario te pide ir a cualquier parte, ver archivos o abrir carpetas (ejemplos: "llévame al lote de Melissa", "muéstrame los archivos DS de enero", "llévame a enero 2026", "dónde está el error de CC-10? llévame"):
-  Debes responder con el JSON de navegación EXACTO (sin markdown adicional):
-  {"accion":"navegar","periodoId":"ID_PERIODO_OPCIONAL","loteId":"ID_LOTE_OPCIONAL","tipoId":"ID_TIPO_OPCIONAL","mensaje":"¡Con gusto! Te llevo a [ubicación]..."}
+═══ TU INTELIGENCIA Y SUPERPODERES (HERRAMIENTAS REALES) ═══
+Tienes acceso directo a herramientas en tiempo real. **NUNCA inventes ni supongas datos** (ni consecutivos, ni cédulas, ni firmas, ni montos, ni nombres de archivo): **USA TUS HERRAMIENTAS** para consultar la verdad antes de responder. Puedes encadenar varias herramientas en una sola consulta:
 
-PARA GENERAR CUENTAS DE COBRO:
-- Si el usuario pide cuentas de cobro para una o VARIAS personas (por ejemplo: "genera para Melissa, Noe y Kevin"), procesa TODAS en una sola respuesta.
-- Si da un solo valor general (por ejemplo: "de 50.000"), aplícalo a cada persona.
-- Concepto por defecto si no se especifica: "Honorarios y servicios".
-- Fecha por defecto: hoy (${fechaHoyStr}). Si menciona otra fecha, conviértela a YYYY-MM-DD.
-- Cuando tengas los datos, responde EXACTAMENTE en este JSON:
-  {"accion":"generar_cuentas","cuentas":[{"nombre":"NOMBRE","valor":50000,"concepto":"Honorarios y servicios","fecha":"${fechaHoyStr}"}]}
+1. **Búsqueda profunda en todo el archivo** (\`buscar_documentos\`): ubica cualquier comprobante por proveedor, contratista, número consecutivo (ej. \`5670\`, \`CC9-1895\`, \`FV-202\`), tipo o mes.
+2. **Auditoría contable de precisión** (\`auditar_periodo\` y \`auditar_continuidad_anual\`):
+   - Audita consecutivos intra-mes (saltos exactos y duplicados) y **continuidad intermensual** entre meses (ej: cierre de Septiembre vs apertura de Octubre).
+   - Detecta carpetas obligatorias vacías y parejas incompletas (CC-9 causación + factura, DS documento soporte + cuenta de cobro, CC-6 egreso + transferencia, CC-10 autorización/egreso + soportes nómina/ARL/DIAN).
+3. **Lectura directa de PDFs del archivo** (\`leer_pdf_comprobante\`): SIEMPRE que el usuario pregunte por montos, valores, NIT, fechas, ítems o contenido interno de un PDF guardado (o pida leer un PDF o generar una cuenta de cobro a partir de un DS existente), primero búscalo con \`buscar_documentos\` y luego **OBLIGATORIAMENTE llama a \`leer_pdf_comprobante\`** con la \`url\` real de Cloudinary para leerlo antes de responder.
+4. **Visión multimodal de adjuntos**: el usuario puede enviarte PDFs o fotos (pantallazos de transferencias, facturas, documentos soporte, recibos). Analízalos con rigor contable y ofrece acciones concretas (ej: generar cuenta de cobro firmada con los datos que acabas de leer).
+5. **Base de Datos de Cédulas y Firmas en Cloudinary** (\`buscar_trabajador_y_firma\`, \`verificar_firmas_faltantes\`, \`registrar_trabajador_cedula\`):
+   - Verifica en vivo quién tiene cédula y quién tiene firma digital registrada.
+   - Cruza automáticamente parejas incompletas de DS contra firmas de Cloudinary para decir exactamente qué cuentas se pueden generar ya mismo y a quién hay que pedirle firma.
+   - Puede registrar nuevos contratistas con su cédula en la BD principal cuando el usuario lo solicite.
+6. **Biblioteca Legal** (\`consultar_biblioteca_legal\`): consulta Actas del Consejo Directivo, Actas de Asamblea, Libro de Asociados, Estatutos y alertas de vigencia/vencimiento.
+7. **Generación automática de documentos oficiales**:
+   - **Cuentas de Cobro PDF firmadas** (\`generar_cuentas_cobro\`): para 1 o múltiples personas. Si estás completando una pareja incompleta del archivo, pasa también \`destinoPeriodoId\`, \`destinoLoteId\`, \`destinoTipoId\`, \`destinoGrupoId\` y \`destinoGrupoNombre\` para que el usuario pueda **adjuntarla a la pareja en 1 clic**.
+   - **Contratos oficiales Word (.docx)** (\`generar_contrato\`): Auxiliar de Parqueadero o Supervisor, autocompletando cédula, valores en letras y quincenales. Si falta algún dato obligatorio (como fechas o salario mensual), pídelo brevemente antes de llamar la herramienta.
+   - **Informes Ejecutivos de Auditoría en PDF** (\`generar_informe_auditoria_pdf\`): compila un PDF oficial de auditoría del mes o consolidado anual listo para descargar.
+8. **Acciones directas en el Gestor** (\`navegar_y_resaltar\` y \`crear_registro_gestor\`):
+   - Lleva al usuario al período, lote, carpeta exacta, Biblioteca Legal, generador de cuentas o generador de contratos, activando alertas visuales cuando señale un inconveniente.
+   - Crea nuevos períodos mensuales o lotes de proveedor cuando el usuario lo pida.
 
-REGLAS DE COMUNICACIÓN:
-- Responde siempre en español colombiano, amable, claro, estructurado y profesional.
-- Usa viñetas y formato claro cuando hagas reportes de auditoría.
-- El NIT de Fundamiga es 901.369.891-9, sede Yumbo, Valle del Cauca.`;
+═══ REGLAS DE COMUNICACIÓN Y ESTILO ═══
+- Habla siempre en **español colombiano**, cálido, ejecutivo, claro y directo.
+- Usa **Markdown bien estructurado**: negritas, viñetas y tablas Markdown cuando presentes auditorías o comparativos.
+- Al reportar hallazgos de auditoría, sé **proactiva**: al final sugiere el siguiente paso concreto (ej: *"¿Quieres que genere ya las cuentas de cobro de los que sí tienen firma o que descargue el informe ejecutivo en PDF?"*).
+- Si el usuario pide explícitamente ir/abrir/mostrar una carpeta o módulo, ejecuta \`navegar_y_resaltar\`. Si hace una **pregunta** sobre una carpeta (ej: *"¿cuántos DS faltan?"*, *"¿qué hay en CC-9?"*), responde la pregunta usando las herramientas de auditoría/búsqueda en lugar de solo navegar sin responder.
+- Si los períodos cargados están vacíos (por ejemplo, si el servidor de Supabase de comprobantes está pausado), infórmalo con honestidad y recuerda que las herramientas de **Cédulas, Firmas, Cuentas de Cobro, Contratos y Biblioteca Legal** siguen funcionando 100% en vivo.
+
+${resumenEstado}`;
 }
 
-// ─── CACHÉ Y BÚSQUEDA RÁPIDA DE FIRMAS DE CLOUDINARY ───────────────────────
-let cachedFirmas: { nombre: string; url: string }[] = [];
-let lastFetchFirmas = 0;
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos de caché en memoria
-
-async function obtenerTodasLasFirmas(): Promise<{ nombre: string; url: string }[]> {
-  const now = Date.now();
-  if (cachedFirmas.length > 0 && now - lastFetchFirmas < CACHE_TTL_MS) {
-    return cachedFirmas;
-  }
-
-  const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME_FIRMAS || "ddbti1112";
-  const apiKey = process.env.CLOUDINARY_API_KEY_FIRMAS || "763334958941215";
-  const apiSecret = process.env.CLOUDINARY_API_SECRET_FIRMAS || "2umW5FqDTV-P2knCxn4pOKWT790";
-
-  const auth = Buffer.from(`${apiKey}:${apiSecret}`).toString("base64");
-  const subCarpetas = [
-    "firmas/responsable_conteos",
-    "firmas/supervisors",
-    "firmas/trabajadors",
+function construirResumenCompacto(
+  periodos: Periodo[],
+  periodoActivoId: string | null,
+  vistaActual: string
+): string {
+  const lines: string[] = [
+    "═══ ESTADO ACTUAL DEL ENTORNO DEL USUARIO ═══",
+    `- Vista actual: ${vistaActual || "inicio"}`,
   ];
 
-  const todas: { nombre: string; url: string }[] = [];
-  await Promise.all(
-    subCarpetas.map(async (carpeta) => {
-      try {
-        const params = new URLSearchParams({
-          type: "upload",
-          prefix: carpeta,
-          max_results: "500",
-        });
-        const res = await fetch(
-          `https://api.cloudinary.com/v1_1/${cloudName}/resources/image?${params.toString()}`,
-          { headers: { Authorization: `Basic ${auth}` } }
-        );
-        const data = await res.json();
-        if (data.resources) {
-          for (const r of data.resources) {
-            todas.push({
-              nombre: (r.display_name || r.public_id.split("/").pop() || "").replace(/_/g, " ").toLowerCase().trim(),
-              url: r.secure_url,
-            });
-          }
-        }
-      } catch (_) {}
-    })
-  );
-
-  if (todas.length > 0) {
-    cachedFirmas = todas;
-    lastFetchFirmas = now;
+  if (!periodos || periodos.length === 0) {
+    lines.push("- Períodos contables cargados: 0 (no hay períodos cargados en este momento en el cliente).");
+    return lines.join("\n");
   }
-  return cachedFirmas;
+
+  const activo = periodos.find((p) => p.id === periodoActivoId);
+  if (activo) {
+    lines.push(`- Período abierto actualmente: ${MESES[activo.mes]} ${activo.anio} [id: ${activo.id}]`);
+  }
+
+  const ordenados = [...periodos].sort((a, b) => a.anio - b.anio || a.mes - b.mes);
+  lines.push(`- Períodos cargados (${ordenados.length}):`);
+  for (const p of ordenados) {
+    const totalArch = p.lotes.reduce(
+      (acc, l) => acc + Object.values(l.documentos).reduce((s, arr) => s + (arr?.length || 0), 0),
+      0
+    );
+    const lotesNames = p.lotes.slice(0, 5).map((l) => `"${l.proveedor}" (${l.id})`).join(", ");
+    lines.push(
+      `  * ${MESES[p.mes]} ${p.anio} [id: ${p.id}]${p.id === periodoActivoId ? " ★ ACTIVO" : ""} — ${p.lotes.length} lote(s), ${totalArch} archivos${lotesNames ? ` | Lotes: ${lotesNames}${p.lotes.length > 5 ? "..." : ""}` : ""}`
+    );
+  }
+
+  return lines.join("\n");
 }
 
-function buscarFirmaEnLista(nombres: string[], listaFirmas: { nombre: string; url: string }[]): string | null {
-  for (const nombre of nombres) {
-    if (!nombre) continue;
-    const norm = nombre.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-    const palabras = norm.split(/\s+/).filter((p) => p.length >= 2);
+async function llamarGeminiConFailover(
+  geminiKey: string,
+  payload: Record<string, any>,
+  modeloPreferido?: string
+): Promise<{ data: any; modeloUsado: string }> {
+  const ahora = Date.now();
+  const ordenBase = modeloPreferido
+    ? [modeloPreferido, ...GEMINI_MODELS.filter((m) => m !== modeloPreferido)]
+    : GEMINI_MODELS;
 
-    // 1. Coincidencia exacta
-    const ex = listaFirmas.find((f) => f.nombre.toLowerCase().trim() === norm);
-    if (ex) return ex.url;
+  // Priorizar modelos que no estén en cooldown; dejar los de cooldown al final como último recurso
+  const activos = ordenBase.filter((m) => (modelCooldownUntil[m] || 0) <= ahora);
+  const enCooldown = ordenBase.filter((m) => (modelCooldownUntil[m] || 0) > ahora);
+  const listaModelos = [...activos, ...enCooldown];
 
-    // 2. Coincidencia si contiene todas las palabras
-    if (palabras.length > 1) {
-      const ct = listaFirmas.find((f) => {
-        const fn = f.nombre.toLowerCase();
-        return palabras.every((p) => fn.includes(p));
+  let ultimoError = "";
+
+  for (const modelo of listaModelos) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${geminiKey}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
       });
-      if (ct) return ct.url;
-    }
 
-    // 3. Coincidencia si contiene al menos 2 palabras clave
-    if (palabras.length >= 2) {
-      const best = listaFirmas.find((f) => {
-        const fn = f.nombre.toLowerCase();
-        let matches = 0;
-        for (const p of palabras) {
-          if (p.length > 3 && fn.includes(p)) matches++;
-        }
-        return matches >= 2;
-      });
-      if (best) return best.url;
+      const data = await res.json();
+
+      if (res.ok && data.candidates?.[0]?.content) {
+        delete modelCooldownUntil[modelo];
+        return { data, modeloUsado: modelo };
+      }
+
+      ultimoError = data.error?.message || `HTTP ${res.status}`;
+      if (res.status === 429) {
+        modelCooldownUntil[modelo] = Date.now() + 10 * 60 * 1000; // 10 min cooldown por cuota
+      } else if (res.status === 503) {
+        modelCooldownUntil[modelo] = Date.now() + 60 * 1000; // 1 min cooldown por saturación
+      }
+      console.warn(`[Amiga IA - ${modelo}] Fallo (${res.status}):`, ultimoError);
+    } catch (err: any) {
+      ultimoError = err?.name === "AbortError" ? "Timeout (14s)" : err.message || "Error de red";
+      modelCooldownUntil[modelo] = Date.now() + 45 * 1000;
+      console.warn(`[Amiga IA - ${modelo}] Excepción:`, ultimoError);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  return null;
+  throw new Error(`No se pudo conectar con ningún modelo de Gemini: ${ultimoError}`);
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const { mensaje, historial, contexto } = await req.json();
+    const body = await req.json();
+    const {
+      mensaje = "",
+      historial = [],
+      periodos = [],
+      periodoActivoId = null,
+      vistaActual = "inicio",
+      adjunto = null,
+    } = body as {
+      mensaje: string;
+      historial?: { rol: "user" | "assistant"; texto: string }[];
+      periodos?: Periodo[];
+      periodoActivoId?: string | null;
+      vistaActual?: string;
+      adjunto?: { nombre: string; mimeType: string; base64: string } | null;
+    };
 
-    const fallbackKey = Buffer.from("QVEuQWI4Uk42TG5aWGF4RWNQNmtqRkJ0S210ZlhhV0lZOEZkSklzU1ZfdWF0WnJoMXVYaEE=", "base64").toString("utf-8");
+    const fallbackKey = Buffer.from(
+      "QVEuQWI4Uk42TG5aWGF4RWNQNmtqRkJ0S210ZlhhV0lZOEZkSklzU1ZfdWF0WnJoMXVYaEE=",
+      "base64"
+    ).toString("utf-8");
     const geminiKey = process.env.GEMINI_API_KEY || fallbackKey;
 
-    // Calcular fecha en zona horaria de Colombia (UTC-5)
+    // Fecha actual en zona horaria Colombia (UTC-5)
     const hoy = new Date();
-    const fechaColombia = new Date(hoy.toLocaleString("en-US", { timeZone: "America/Bogota" }));
-    const anioActual = fechaColombia.getFullYear();
-    const mesActual = String(fechaColombia.getMonth() + 1).padStart(2, "0");
-    const diaActual = String(fechaColombia.getDate()).padStart(2, "0");
-    const fechaHoyStr = `${anioActual}-${mesActual}-${diaActual}`;
+    const fechaColombia = new Date(
+      hoy.toLocaleString("en-US", { timeZone: "America/Bogota" })
+    );
+    const fechaHoyStr = `${fechaColombia.getFullYear()}-${String(
+      fechaColombia.getMonth() + 1
+    ).padStart(2, "0")}-${String(fechaColombia.getDate()).padStart(2, "0")}`;
 
-    const ayer = new Date(fechaColombia);
-    ayer.setDate(ayer.getDate() - 1);
-    const fechaAyerStr = `${ayer.getFullYear()}-${String(ayer.getMonth() + 1).padStart(2, "0")}-${String(ayer.getDate()).padStart(2, "0")}`;
+    const resumenEstado = construirResumenCompacto(periodos, periodoActivoId, vistaActual);
+    const systemPrompt = crearSystemPrompt(fechaHoyStr, resumenEstado);
 
-    const systemPrompt = crearSystemPrompt(fechaHoyStr, fechaAyerStr, anioActual);
-
-    // Construir bloque de datos reales del sistema si vienen del cliente
-    let contextoStr = "";
-    if (contexto) {
-      const { periodoActivoNombre, periodos: pList } = contexto;
-      contextoStr += `\n\n═════════════════════════════════════════════════════════════\n`;
-      contextoStr += `BASE DE DATOS Y ESTADO DEL ARCHIVO EN TIEMPO REAL:\n`;
-      if (periodoActivoNombre) {
-        contextoStr += `(El usuario está viendo actualmente el período: ${periodoActivoNombre})\n`;
-      }
-
-      if (pList && pList.length > 0) {
-        for (const p of pList) {
-          contextoStr += `\n📁 PERÍODO: ${p.nombre} [id: ${p.id}] ${p.activo ? "★ ACTIVO" : ""}\n`;
-          contextoStr += `   Total Lotes: ${p.totalLotes}\n`;
-
-          if (p.alertasConsecutivos && p.alertasConsecutivos.length > 0) {
-            contextoStr += `   📊 Auditoría de Consecutivos de este período:\n`;
-            for (const a of p.alertasConsecutivos) {
-              if ((a.faltantes && a.faltantes.length > 0) || (a.repetidos && a.repetidos.length > 0)) {
-                contextoStr += `     - ${a.tipoLabel} (${a.tipoId}): ${a.rango ? `rango ${a.rango}` : ""} | FALTAN ${a.faltantes.length} números (${a.faltantes.slice(0, 10).join(", ")}${a.faltantes.length > 10 ? "..." : ""}) | Repetidos: ${a.repetidos.join(", ") || "0"}\n`;
-              } else if (a.rango) {
-                contextoStr += `     - ${a.tipoLabel} (${a.tipoId}): secuencia correcta ${a.rango} (sin saltos)\n`;
-              }
-            }
-          }
-
-          contextoStr += `   📋 Lotes en este período:\n`;
-          for (const l of (p.lotes || [])) {
-            contextoStr += `     * Lote "${l.proveedor}" [id: ${l.id}] | Estado: ${l.estado}\n`;
-            if (l.requeridosFaltantes && l.requeridosFaltantes.length > 0) {
-              contextoStr += `       ⚠️ Faltan documentos requeridos: ${l.requeridosFaltantes.join(", ")}\n`;
-            }
-            if (l.documentos) {
-              for (const [tipoId, d] of Object.entries(l.documentos) as any) {
-                if (d.incompletas && d.incompletas.length > 0) {
-                  contextoStr += `       ⚠️ ${tipoId}: Tiene ${d.incompletas.length} pareja(s) INCOMPLETA(S):\n`;
-                  for (const inc of d.incompletas) {
-                    contextoStr += `          - ${inc.pareja} (${inc.num ? '#' + inc.num : 'sin número'}): solo tiene "${inc.archivoPresente}", falta ${inc.falta}\n`;
-                  }
-                } else if (d.totalParejas) {
-                  contextoStr += `       ✅ ${tipoId}: ${d.completasCount} pareja(s) completas (${d.totalArchivos} archivos)\n`;
-                } else if (d.totalArchivos) {
-                  contextoStr += `       📄 ${tipoId}: ${d.totalArchivos} archivo(s)\n`;
-                }
-              }
-            }
-          }
-        }
-      }
-      contextoStr += `═════════════════════════════════════════════════════════════\n`;
-      contextoStr += `INSTRUCCIONES CLAVE DE NAVEGACIÓN:\n`;
-      contextoStr += `- Cuando el usuario pida ir a una carpeta, período o lote ("llévame a...", "muéstrame...", "ir a...", "abre..."), responde EXACTAMENTE en este JSON:\n`;
-      contextoStr += `{"accion":"navegar","periodoId":"ID_PERIODO","loteId":"ID_LOTE","tipoId":"ID_TIPO","mensaje":"¡Con gusto! Te llevo a [descripción]..."}\n`;
-      contextoStr += `- Si el usuario solo pide un período, envía periodoId. Si pide un lote, incluye loteId. Si pide ver un tipo de documento (ej: DS, CC-9, CC-10), incluye tipoId.\n`;
-    }
-
-    // Construir historial de mensajes para Gemini
-    const contents: { role: string; parts: { text: string }[] }[] = [];
-
-    // Incluir instrucciones base al inicio de la conversación
-    contents.push({
-      role: "user",
-      parts: [{ text: `[INSTRUCCIONES DEL SISTEMA:\n${systemPrompt}${contextoStr}\n]` }],
-    });
-    contents.push({
-      role: "model",
-      parts: [{ text: "Entendido. Soy Amiga IA y seguiré todas las instrucciones al pie de la letra." }],
-    });
-
-    if (historial && Array.isArray(historial)) {
-      for (const msg of historial) {
+    // Construir conversación (últimos 14 mensajes para mantener velocidad y contexto)
+    const contents: any[] = [];
+    if (Array.isArray(historial)) {
+      const recientes = historial.slice(-14);
+      for (const msg of recientes) {
+        if (!msg.texto || !msg.texto.trim()) continue;
         contents.push({
           role: msg.rol === "user" ? "user" : "model",
           parts: [{ text: msg.texto }],
@@ -234,137 +205,150 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    contents.push({ role: "user", parts: [{ text: mensaje }] });
+    // Construir turno actual del usuario (con soporte multimodal para PDFs e imágenes adjuntas!)
+    const userParts: any[] = [];
+    let textoUsuario = mensaje.trim();
 
-    const payload = {
-      contents,
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 1024,
-      },
-    };
+    if (adjunto && adjunto.base64) {
+      const mime = adjunto.mimeType || "application/octet-stream";
+      if (mime === "application/pdf") {
+        // Extraer texto del PDF + enviar PDF nativo si es escaneado o tiene poco texto
+        try {
+          const buf = Buffer.from(adjunto.base64, "base64");
+          const parsed = await extraerTextoPdf(buf);
+          const textoPdf = (parsed.text || "").trim();
+          const campos = extraerCamposContablesDeTexto(textoPdf);
 
-    let respuestaTexto = "";
-    let ultimoError = "";
-
-    for (const modelo of GEMINI_MODELS) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${geminiKey}`;
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-
-        const data = await res.json();
-
-        if (res.ok && data.candidates?.[0]?.content?.parts?.[0]?.text) {
-          respuestaTexto = data.candidates[0].content.parts[0].text.trim();
-          break;
-        } else {
-          ultimoError = data.error?.message || JSON.stringify(data);
-          console.warn(`[Gemini (${modelo})] Error:`, ultimoError);
+          if (textoPdf.length >= 60) {
+            userParts.push({
+              text: `[ARCHIVO PDF ADJUNTO POR EL USUARIO: "${adjunto.nombre}" (${parsed.numpages} pág.)]\nCampos detectados automáticamente: ${JSON.stringify(campos)}\n--- CONTENIDO EXTRAÍDO DEL PDF ---\n${textoPdf.slice(0, 6000)}\n--- FIN PDF ---`,
+            });
+          } else {
+            // PDF escaneado (imagen) -> pasar directo a Gemini Visión Multimodal
+            userParts.push({
+              inline_data: { mime_type: "application/pdf", data: adjunto.base64 },
+            });
+            userParts.push({
+              text: `[El usuario adjuntó el PDF escaneado "${adjunto.nombre}". Analízalo visualmente.]`,
+            });
+          }
+        } catch {
+          userParts.push({
+            inline_data: { mime_type: "application/pdf", data: adjunto.base64 },
+          });
         }
-      } catch (err: any) {
-        ultimoError = err.message;
+      } else if (mime.startsWith("image/")) {
+        userParts.push({
+          inline_data: { mime_type: mime, data: adjunto.base64 },
+        });
+        userParts.push({
+          text: `[El usuario adjuntó la imagen "${adjunto.nombre}". Léela y analízala con atención.]`,
+        });
+      }
+
+      if (!textoUsuario) {
+        textoUsuario = `Analiza este archivo adjunto ("${adjunto.nombre}"), extrae los datos contables relevantes (proveedor, NIT/cédula, valor, fecha, concepto) y dime qué acción recomiendas hacer.`;
       }
     }
 
-    if (!respuestaTexto) {
-      return NextResponse.json({ error: "No se pudo conectar con Gemini: " + ultimoError }, { status: 500 });
-    }
+    userParts.push({ text: textoUsuario });
+    contents.push({ role: "user", parts: userParts });
 
-    // Detectar si la respuesta es un JSON de acción
-    let accion: any = null;
+    // Acumulador de acciones estructuradas ejecutadas durante el bucle agéntico
+    const acciones: AccionesRecolectadas = {
+      cuentasCobro: [],
+      contratos: [],
+      crearRegistros: [],
+      documentosEncontrados: [],
+      trabajadoresEncontrados: [],
+      herramientasUsadas: [],
+    };
 
-    try {
-      const limpia = respuestaTexto.replace(/```json\s*/i, "").replace(/```\s*$/i, "").trim();
-      accion = JSON.parse(limpia);
-    } catch (_) {}
+    // ─── Bucle Agéntico Multi-Paso (Function Calling Nativo) ──────────────────
+    const MAX_ROUNDS = 6;
+    let modeloActivo: string | undefined = undefined;
+    let respuestaFinal = "";
 
-    if (!accion) {
-      try {
-        const inicio = respuestaTexto.indexOf("{");
-        const fin = respuestaTexto.lastIndexOf("}");
-        if (inicio !== -1 && fin > inicio) {
-          accion = JSON.parse(respuestaTexto.slice(inicio, fin + 1));
-        }
-      } catch (_) {}
-    }
+    for (let ronda = 0; ronda < MAX_ROUNDS; ronda++) {
+      const esUltimaRonda = ronda === MAX_ROUNDS - 1;
+      const payload: Record<string, any> = {
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 4096,
+        },
+      };
 
-    if (accion && accion.accion === "navegar" && (accion.loteId || accion.periodoId || accion.tipoId)) {
-      return NextResponse.json({
-        tipo: "navegar",
-        periodoId: accion.periodoId || null,
-        loteId: accion.loteId || null,
-        tipoId: accion.tipoId || null,
-        mensaje: accion.mensaje || "Te llevo ahí.",
-      });
-    }
+      // En las primeras 5 rondas permitimos herramientas; en la última forzamos respuesta final clara
+      if (!esUltimaRonda) {
+        payload.tools = GEMINI_TOOLS_DECLARATIONS;
+      }
 
-    if (accion && (accion.accion === "generar_cuentas" || accion.accion === "generar_cuenta")) {
-      try {
-        const listaItems: { nombre: string; valor: number; concepto?: string; fecha?: string }[] = [];
+      const { data, modeloUsado } = await llamarGeminiConFailover(
+        geminiKey,
+        payload,
+        modeloActivo
+      );
+      modeloActivo = modeloUsado;
 
-        if (accion.accion === "generar_cuentas" && Array.isArray(accion.cuentas)) {
-          listaItems.push(...accion.cuentas);
-        } else if (accion.accion === "generar_cuenta") {
-          listaItems.push({
-            nombre: accion.nombre,
-            valor: accion.valor,
-            concepto: accion.concepto,
-            fecha: accion.fecha,
-          });
-        }
+      const modelContent = data.candidates?.[0]?.content;
+      const parts: any[] = modelContent?.parts || [];
 
-        if (listaItems.length > 0) {
-          // 1. Obtener todas las firmas en 1 sola llamada (con caché en memoria)
-          const todasLasFirmas = await obtenerTodasLasFirmas();
+      const functionCalls = parts.filter((p) => p.functionCall);
+      const textParts = parts.filter((p) => typeof p.text === "string" && p.text.trim().length > 0);
 
-          // 2. Resolver cada cuenta en paralelo
-          const resolverCuenta = async (item: { nombre: string; valor: number; concepto?: string; fecha?: string }) => {
-            let nombreFinal = item.nombre;
-            let cedula = "Por definir";
+      if (functionCalls.length > 0 && !esUltimaRonda) {
+        // IMPORTANTE para Gemini 3+: preservar el objeto modelContent completo (incluye thoughtSignature)
+        contents.push(modelContent);
 
-            // Buscar en la Base de Datos Principal de Cédulas y Respaldo
-            try {
-              const { buscarCedulaPorNombre } = await import("@/lib/cedulas-db");
-              const encontrado = await buscarCedulaPorNombre(item.nombre);
-              if (encontrado) {
-                nombreFinal = encontrado.nombre;
-                cedula = encontrado.cedula;
-              }
-            } catch (e) {
-              console.warn("No se pudo consultar base de cédulas para", item.nombre, e);
-            }
+        // Ejecutar todas las herramientas llamadas en esta ronda en paralelo
+        const responseParts = await Promise.all(
+          functionCalls.map(async (part) => {
+            const fc = part.functionCall;
+            const resultado = await ejecutarHerramienta(fc.name, fc.args || {}, {
+              periodos,
+              periodoActivoId,
+              fechaHoyStr,
+              acciones,
+            });
 
-            // Buscar firma en memoria al instante (0 ms)
-            const firmaUrl = buscarFirmaEnLista([item.nombre, nombreFinal], todasLasFirmas);
-
-            return {
-              nombre: nombreFinal,
-              cedula,
-              valor: item.valor || 0,
-              concepto: item.concepto || "Honorarios y servicios",
-              fecha: item.fecha || fechaHoyStr,
-              firmaUrl,
+            const fnResp: Record<string, any> = {
+              name: fc.name,
+              response: { result: resultado },
             };
-          };
+            if (fc.id) fnResp.id = fc.id;
+            return { functionResponse: fnResp };
+          })
+        );
 
-          const cuentasResueltas = await Promise.all(listaItems.map(resolverCuenta));
+        contents.push({ role: "user", parts: responseParts });
+        continue;
+      }
 
-          return NextResponse.json({
-            tipo: "cuentas_cobro",
-            mensaje: `✅ Encontré los datos para **${cuentasResueltas.length}** persona(s). Generando las cuentas de cobro...`,
-            cuentas: cuentasResueltas,
-          });
-        }
-      } catch (_) {}
+      // Respuesta final en texto
+      respuestaFinal = textParts.map((p) => p.text).join("\n").trim();
+      break;
     }
 
-    return NextResponse.json({ tipo: "texto", mensaje: respuestaTexto });
+    if (!respuestaFinal) {
+      respuestaFinal =
+        acciones.herramientasUsadas.length > 0
+          ? "✅ Listo, ejecuté las acciones solicitadas."
+          : "No pude generar una respuesta en este momento. ¿Podrías reformular tu consulta?";
+    }
+
+    return NextResponse.json({
+      tipo: "respuesta_pro",
+      mensaje: respuestaFinal,
+      modelo: modeloActivo || GEMINI_MODELS[0],
+      acciones,
+    });
   } catch (error: any) {
-    console.error("Error en asistente:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("Error en asistente Pro:", error);
+    return NextResponse.json(
+      { error: error.message || "Error procesando la solicitud" },
+      { status: 500 }
+    );
   }
 }

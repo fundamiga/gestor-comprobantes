@@ -1,28 +1,45 @@
 import { NextRequest, NextResponse } from "next/server";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
 
-// Caché en memoria para reducir llamadas a Cloudinary.
-// NOTA: En Vercel (serverless) cada instancia tiene su propia memoria,
-// por eso siempre hay que pasar ?refresh=true después de subir una firma.
-// TTL corto (30 s) para que un reemplazo reciente se refleje pronto.
-let cachedFirmas: { nombre: string; url: string }[] = [];
+export interface FirmaCloudItem {
+  nombre: string;
+  url: string;
+  publicId: string;
+  folder: string;
+  createdAt: string;
+}
+
+// Caché corto en memoria para reducir llamadas a Cloudinary.
+// Siempre se puede saltar pasando ?refresh=true.
+let cachedFirmas: FirmaCloudItem[] = [];
 let lastFetch = 0;
-const CACHE_TTL_MS = 30 * 1000; // 30 segundos
+const CACHE_TTL_MS = 30 * 1000;
 
 interface CloudinaryResource {
   public_id: string;
-  display_name: string;
+  display_name?: string;
   secure_url: string;
   format: string;
+  created_at?: string;
+}
+
+function normalizarClave(txt: string): string {
+  return txt
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 async function fetchAllFromFolder(
   cloudName: string,
   auth: string,
   folder: string
-): Promise<{ nombre: string; url: string }[]> {
-  const results: { nombre: string; url: string }[] = [];
+): Promise<FirmaCloudItem[]> {
+  const results: FirmaCloudItem[] = [];
   let nextCursor: string | undefined = undefined;
 
   do {
@@ -37,6 +54,7 @@ async function fetchAllFromFolder(
       `https://api.cloudinary.com/v1_1/${cloudName}/resources/image?${params.toString()}`,
       {
         headers: { Authorization: `Basic ${auth}` },
+        cache: "no-store",
       }
     );
 
@@ -48,14 +66,19 @@ async function fetchAllFromFolder(
     const data = await res.json();
 
     for (const resource of (data.resources ?? []) as CloudinaryResource[]) {
-      // display_name es como "melissa_garzon", lo convertimos a "Melissa Garzon"
-      const displayName = resource.display_name
+      const rawTail = resource.display_name || resource.public_id.split("/").pop() || "";
+      const displayName = rawTail
         .replace(/_/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
         .replace(/\b\w/g, (c) => c.toUpperCase());
 
       results.push({
         nombre: displayName,
         url: resource.secure_url,
+        publicId: resource.public_id,
+        folder,
+        createdAt: resource.created_at || "",
       });
     }
 
@@ -81,7 +104,6 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url);
     const forceRefresh = url.searchParams.get("refresh") === "true";
 
-    // Revisar cache
     const now = Date.now();
     if (!forceRefresh && cachedFirmas.length > 0 && now - lastFetch < CACHE_TTL_MS) {
       return NextResponse.json({ firmas: cachedFirmas });
@@ -95,25 +117,37 @@ export async function GET(req: NextRequest) {
       "firmas/trabajadors",
     ];
 
-    const allFirmas: { nombre: string; url: string }[] = [];
-    const seen = new Set<string>();
+    const listas = await Promise.all(
+      subCarpetas.map((carpeta) => fetchAllFromFolder(cloudName, auth, carpeta))
+    );
 
-    for (const carpeta of subCarpetas) {
-      const firmas = await fetchAllFromFolder(cloudName, auth, carpeta);
-      for (const f of firmas) {
-        if (!seen.has(f.nombre)) {
-          seen.add(f.nombre);
-          allFirmas.push(f);
+    // Deduplicar por nombre normalizado eligiendo SIEMPRE la versión más reciente (created_at)
+    const porNombre = new Map<string, FirmaCloudItem>();
+    for (const item of listas.flat()) {
+      const clave = normalizarClave(item.nombre);
+      const existente = porNombre.get(clave);
+      if (!existente) {
+        porNombre.set(clave, item);
+      } else {
+        const tsNew = Date.parse(item.createdAt || "") || 0;
+        const tsOld = Date.parse(existente.createdAt || "") || 0;
+        if (tsNew >= tsOld) {
+          porNombre.set(clave, item);
         }
       }
     }
 
-    allFirmas.sort((a, b) => a.nombre.localeCompare(b.nombre));
+    const allFirmas = Array.from(porNombre.values()).sort((a, b) =>
+      a.nombre.localeCompare(b.nombre, "es")
+    );
 
     cachedFirmas = allFirmas;
     lastFetch = now;
 
-    return NextResponse.json({ firmas: allFirmas });
+    return NextResponse.json(
+      { firmas: allFirmas },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error: any) {
     console.error("Error listando firmas de Cloudinary:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });

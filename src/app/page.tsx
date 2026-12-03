@@ -636,32 +636,52 @@ export default function Home() {
   // Documentos Legales → BibliotecaLegal dentro del Workspace Shell
   if (viendoLegal) {
     return (
-      <div className="drive-workspace-shell">
-        {modalPeriodo && (
-          <ModalPeriodo
-            onConfirmar={handleAbrirPeriodo}
-            onCerrar={() => setModalPeriodo(false)}
+      <AsistenteProvider
+        periodos={periodos}
+        periodoActivoId={null}
+        vistaActual="legal"
+        alertasConsecutivos={[]}
+        highlightInfo={highlightInfo}
+        onNavegar={handleNavegarDesdeChat}
+        onSetHighlight={handleSetHighlight}
+        onAbrirBibliotecaLegal={() => setViendoLegal(true)}
+        onIrInicio={() => {
+          setViendoLegal(false);
+          setPeriodoAbierto(null);
+        }}
+        onCrearPeriodo={crearPeriodo}
+        onCrearLote={crearLote}
+        onAgregarArchivo={agregarArchivo}
+      >
+        <div className="drive-workspace-shell">
+          {modalPeriodo && (
+            <ModalPeriodo
+              onConfirmar={handleAbrirPeriodo}
+              onCerrar={() => setModalPeriodo(false)}
+            />
+          )}
+          <DriveSidebar
+            periodos={periodos}
+            periodoAbierto={null}
+            viendoLegal={true}
+            onSelectPeriodo={(id) => {
+              setViendoLegal(false);
+              setPeriodoAbierto(id);
+            }}
+            onIrInicio={() => {
+              setViendoLegal(false);
+              setPeriodoAbierto(null);
+            }}
+            onAbrirLegal={() => setViendoLegal(true)}
+            onNuevoPeriodo={() => setModalPeriodo(true)}
           />
-        )}
-        <DriveSidebar
-          periodos={periodos}
-          periodoAbierto={null}
-          viendoLegal={true}
-          onSelectPeriodo={(id) => {
-            setViendoLegal(false);
-            setPeriodoAbierto(id);
-          }}
-          onIrInicio={() => {
-            setViendoLegal(false);
-            setPeriodoAbierto(null);
-          }}
-          onAbrirLegal={() => setViendoLegal(true)}
-          onNuevoPeriodo={() => setModalPeriodo(true)}
-        />
-        <div className="drive-main-canvas">
-          <BibliotecaLegal onVolver={() => setViendoLegal(false)} />
+          <div className="drive-main-canvas">
+            <BibliotecaLegal onVolver={() => setViendoLegal(false)} />
+          </div>
+          <VentanaAlertaLateral />
+          <ChatAsistente />
         </div>
-      </div>
+      </AsistenteProvider>
     );
   }
 
@@ -673,10 +693,22 @@ export default function Home() {
         <AsistenteProvider
           periodos={periodos}
           periodoActivoId={periodoAbierto}
+          vistaActual="periodo"
           alertasConsecutivos={alertasParaChat}
           highlightInfo={highlightInfo}
           onNavegar={handleNavegarDesdeChat}
           onSetHighlight={handleSetHighlight}
+          onAbrirBibliotecaLegal={() => {
+            setPeriodoAbierto(null);
+            setViendoLegal(true);
+          }}
+          onIrInicio={() => {
+            setViendoLegal(false);
+            setPeriodoAbierto(null);
+          }}
+          onCrearPeriodo={crearPeriodo}
+          onCrearLote={crearLote}
+          onAgregarArchivo={agregarArchivo}
         >
           <div className="drive-workspace-shell">
             {modalPeriodo && (
@@ -753,10 +785,19 @@ export default function Home() {
     <AsistenteProvider
       periodos={periodos}
       periodoActivoId={null}
+      vistaActual="inicio"
       alertasConsecutivos={[]}
       highlightInfo={highlightInfo}
       onNavegar={handleNavegarDesdeChat}
       onSetHighlight={handleSetHighlight}
+      onAbrirBibliotecaLegal={() => setViendoLegal(true)}
+      onIrInicio={() => {
+        setViendoLegal(false);
+        setPeriodoAbierto(null);
+      }}
+      onCrearPeriodo={crearPeriodo}
+      onCrearLote={crearLote}
+      onAgregarArchivo={agregarArchivo}
     >
       <div className="drive-workspace-shell">
         {modalPeriodo && (

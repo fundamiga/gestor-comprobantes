@@ -3,13 +3,38 @@ import crypto from "crypto";
 
 export const dynamic = "force-dynamic";
 
+async function destruirAsset(
+  cloudName: string,
+  apiKey: string,
+  apiSecret: string,
+  publicId: string
+) {
+  const timestamp = Math.round(Date.now() / 1000);
+  const strToSign = `invalidate=true&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+  const signature = crypto.createHash("sha1").update(strToSign).digest("hex");
+
+  const formData = new URLSearchParams();
+  formData.append("public_id", publicId);
+  formData.append("invalidate", "true");
+  formData.append("api_key", apiKey);
+  formData.append("timestamp", String(timestamp));
+  formData.append("signature", signature);
+
+  await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: formData.toString(),
+  });
+}
+
 export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
-    const nombre = formData.get("nombre") as string;
-    const archivo = formData.get("firma") as File;
+    const nombre = (formData.get("nombre") as string) || "";
+    const archivo = formData.get("firma") as File | null;
+    const publicIdOriginal = ((formData.get("publicIdOriginal") as string) || "").trim();
 
-    if (!nombre || !archivo) {
+    if (!nombre.trim() || !archivo) {
       return NextResponse.json(
         { error: "Nombre y archivo de firma son obligatorios" },
         { status: 400 }
@@ -27,23 +52,45 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Convertir nombre a public_id: "Ana Maria Lopez" -> "Ana_Maria_Lopez"
-    const publicId = nombre.trim().replace(/\s+/g, "_");
-    const folder = "firmas/trabajadors";
+    // Determinar carpeta y public_id destino:
+    // Si estamos reemplazando una firma existente, conservamos su carpeta original
+    // y eliminamos el publicId anterior si difiere en mayúsculas/espacios para no dejar duplicados.
+    let folder = "firmas/trabajadors";
+    if (publicIdOriginal && publicIdOriginal.includes("/")) {
+      const idx = publicIdOriginal.lastIndexOf("/");
+      const carpetaOrig = publicIdOriginal.slice(0, idx);
+      if (carpetaOrig.startsWith("firmas")) {
+        folder = carpetaOrig;
+      }
+    }
+
+    const publicIdBase = nombre.trim().replace(/\s+/g, "_");
+    const targetFullPublicId = `${folder}/${publicIdBase}`;
+
+    // Si existía un asset previo con otro casing/espacio (ej. "kensy franco" vs "Kensy_Franco"),
+    // lo destruimos con invalidate=true para evitar duplicados fantasma.
+    if (publicIdOriginal && publicIdOriginal !== targetFullPublicId) {
+      try {
+        await destruirAsset(cloudName, apiKey, apiSecret, publicIdOriginal);
+      } catch (e) {
+        console.warn("Aviso eliminando asset previo antes de reemplazar:", e);
+      }
+    }
+
     const timestamp = Math.round(Date.now() / 1000);
 
-    // Generar firma de Cloudinary (signed upload)
-    const strToSign = `folder=${folder}&invalidate=true&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+    // Parámetros ordenados alfabéticamente para la firma de Cloudinary
+    const strToSign = `folder=${folder}&invalidate=true&overwrite=true&public_id=${publicIdBase}&timestamp=${timestamp}${apiSecret}`;
     const signature = crypto.createHash("sha1").update(strToSign).digest("hex");
 
-    // Preparar FormData para Cloudinary
     const uploadData = new FormData();
     uploadData.append("file", archivo);
     uploadData.append("api_key", apiKey);
     uploadData.append("timestamp", String(timestamp));
     uploadData.append("signature", signature);
     uploadData.append("folder", folder);
-    uploadData.append("public_id", publicId);
+    uploadData.append("public_id", publicIdBase);
+    uploadData.append("overwrite", "true");
     uploadData.append("invalidate", "true");
 
     const res = await fetch(
@@ -61,15 +108,12 @@ export async function POST(req: NextRequest) {
     }
 
     const data = await res.json();
-
-    // Añadimos ?v=<timestamp> para romper el caché del navegador y CDN
-    // cuando se reemplaza una firma existente con el mismo public_id.
-    const cacheBuster = `?v=${timestamp}`;
-    const urlConCache = `${data.secure_url}${cacheBuster}`;
+    const urlConCache = `${data.secure_url}?v=${timestamp}`;
 
     return NextResponse.json({
       success: true,
       nombre: nombre.trim(),
+      publicId: data.public_id || targetFullPublicId,
       url: urlConCache,
     });
   } catch (error: any) {

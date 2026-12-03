@@ -1,12 +1,11 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { ArrowLeft, FileText, UploadCloud, FileDown, Loader2, Search, UserPlus, PenTool, X, Users, Trash2, Edit2, Check, Image as ImageIcon, Crop as CropIcon, Link as LinkIcon, Eye } from "lucide-react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { ArrowLeft, FileText, UploadCloud, FileDown, Loader2, Search, UserPlus, PenTool, X, Users, Trash2, Edit2, Check, Image as ImageIcon, Link as LinkIcon, Eye, Clipboard, Wand2 } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
-import ReactCrop, { type Crop, type PixelCrop } from "react-image-crop";
-import "react-image-crop/dist/ReactCrop.css";
+import { EditorFirma } from "@/components/firmas/EditorFirma";
 
 interface Proveedor {
   id?: string;
@@ -17,6 +16,8 @@ interface Proveedor {
 interface FirmaEntry {
   nombre: string;
   url: string;
+  publicId?: string;
+  folder?: string;
 }
 
 export default function GenerarCuentaCobroPage() {
@@ -52,19 +53,22 @@ export default function GenerarCuentaCobroPage() {
   
   const [nuevoFirmaNombre, setNuevoFirmaNombre] = useState("");
   const [nuevoFirmaArchivo, setNuevoFirmaArchivo] = useState<File | null>(null);
+  const [nuevoFirmaPreview, setNuevoFirmaPreview] = useState<string | null>(null);
+  const [reemplazandoPublicId, setReemplazandoPublicId] = useState<string | null>(null);
   const [subiendoFirma, setSubiendoFirma] = useState(false);
+  const [arrastrandoFirma, setArrastrandoFirma] = useState(false);
+  const [filtroGestionFirmas, setFiltroGestionFirmas] = useState("");
   
   const [nuevoProvNombre, setNuevoProvNombre] = useState("");
   const [nuevoProvCedula, setNuevoProvCedula] = useState("");
   const [guardandoProv, setGuardandoProv] = useState(false);
 
-  // Recorte de Firmas
-  const [modalRecorte, setModalRecorte] = useState(false);
+  // Editor Profesional de Firmas (Recorte + Nitidez + B/N + Quitar Fondo)
+  const [modalEditorFirma, setModalEditorFirma] = useState(false);
   const [upImg, setUpImg] = useState<string | null>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
-  const [crop, setCrop] = useState<Crop>();
-  const [completedCrop, setCompletedCrop] = useState<PixelCrop>();
   const [originalFileName, setOriginalFileName] = useState("");
+  const [editorDestino, setEditorDestino] = useState<"modal_nube" | "form_directo">("modal_nube");
+  const [firmaFormPreview, setFirmaFormPreview] = useState<string | null>(null);
 
   // Edición y Eliminación en Lista
   const [editandoId, setEditandoId] = useState<string | null>(null);
@@ -83,10 +87,12 @@ export default function GenerarCuentaCobroPage() {
   const cargarDatos = async (forceRefreshFirmas = false) => {
     setCargandoDatos(true);
     try {
-      const urlFirmas = forceRefreshFirmas ? "/api/listar-firmas?refresh=true" : "/api/listar-firmas";
+      const urlFirmas = forceRefreshFirmas
+        ? `/api/listar-firmas?refresh=true&t=${Date.now()}`
+        : "/api/listar-firmas";
       const [resProv, resFirmas] = await Promise.all([
-        fetch("/api/listar-proveedores"),
-        fetch(urlFirmas),
+        fetch("/api/listar-proveedores", { cache: "no-store" }),
+        fetch(urlFirmas, { cache: "no-store" }),
       ]);
       let provs: Proveedor[] = [];
       let firmas: FirmaEntry[] = [];
@@ -117,7 +123,7 @@ export default function GenerarCuentaCobroPage() {
   }, []);
 
   const handleNombreChange = (val: string) => {
-    setNombre(val); setFirmaUrl(null); setFirma(null); setBusquedaFirma("");
+    setNombre(val); setFirmaUrl(null); setFirma(null); setFirmaFormPreview(null); setBusquedaFirma("");
     if (val.length >= 1) {
       const filtradas = proveedores.filter((p) => p.nombre.toLowerCase().includes(val.toLowerCase()));
       setSugerencias(filtradas); setMostrarSugerencias(filtradas.length > 0);
@@ -151,6 +157,7 @@ export default function GenerarCuentaCobroPage() {
   const seleccionarFirmaManual = (firmaObj: FirmaEntry) => {
     setFirmaUrl(firmaObj.url);
     setFirma(null);
+    setFirmaFormPreview(null);
     setBusquedaFirma("");
     setMostrarSugerenciasFirma(false);
     toast.success("Firma asignada manualmente.");
@@ -161,7 +168,7 @@ export default function GenerarCuentaCobroPage() {
   };
 
   const seleccionarProveedor = (prov: Proveedor) => {
-    setNombre(prov.nombre); setNit(prov.cedula); setMostrarSugerencias(false);
+    setNombre(prov.nombre); setNit(prov.cedula); setMostrarSugerencias(false); setFirma(null); setFirmaFormPreview(null);
     const nombreNorm = normalizeString(prov.nombre);
     const firmaEncontrada = firmasCloud.find((f) => {
       const fNameNorm = normalizeString(f.nombre);
@@ -175,78 +182,94 @@ export default function GenerarCuentaCobroPage() {
     else { setFirmaUrl(null); toast.success("Nombre y cédula autocompletados."); }
   };
 
-  // --- Funciones de Recorte ---
+  // --- Editor Profesional de Firmas + Pegado Portapapeles (Ctrl+V) ---
+  const abrirEditorConArchivo = useCallback(
+    (file: File, destino: "modal_nube" | "form_directo" = "modal_nube") => {
+      if (!file.type.startsWith("image/")) {
+        toast.error("Solo se admiten imágenes (PNG, JPG, WebP).");
+        return;
+      }
+      setEditorDestino(destino);
+      setOriginalFileName(file.name || "firma_pegada.png");
+      const reader = new FileReader();
+      reader.onload = () => {
+        setUpImg(reader.result?.toString() || "");
+        setModalEditorFirma(true);
+      };
+      reader.readAsDataURL(file);
+    },
+    []
+  );
+
   const onSelectFileParaRecorte = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      const file = e.target.files[0];
-      setOriginalFileName(file.name);
-      const reader = new FileReader();
-      reader.addEventListener("load", () => {
-        setUpImg(reader.result?.toString() || "");
-        setModalRecorte(true);
-      });
-      reader.readAsDataURL(file);
-      // Reset input
-      e.target.value = '';
+      abrirEditorConArchivo(e.target.files[0], "modal_nube");
+      e.target.value = "";
     }
   };
 
-  const getCroppedImg = async (image: HTMLImageElement, crop: PixelCrop, fileName: string): Promise<File> => {
-    const canvas = document.createElement("canvas");
-    const scaleX = image.naturalWidth / image.width;
-    const scaleY = image.naturalHeight / image.height;
-    canvas.width = crop.width;
-    canvas.height = crop.height;
-    const ctx = canvas.getContext("2d");
-
-    if (!ctx) throw new Error("No 2d context");
-
-    ctx.drawImage(
-      image,
-      crop.x * scaleX,
-      crop.y * scaleY,
-      crop.width * scaleX,
-      crop.height * scaleY,
-      0,
-      0,
-      crop.width,
-      crop.height
-    );
-
-    return new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          reject(new Error("Canvas is empty"));
+  const pegarImagenPortapapeles = async (destino: "modal_nube" | "form_directo" = "modal_nube") => {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) {
+        toast.info("Presiona Ctrl+V directamente para pegar la imagen copiada.");
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.includes("png") ? "png" : "jpg";
+          const file = new File([blob], `firma_pegada.${ext}`, { type: imgType });
+          abrirEditorConArchivo(file, destino);
+          toast.success("Imagen pegada desde el portapapeles.");
           return;
         }
-        resolve(new File([blob], fileName, { type: "image/png" }));
-      }, "image/png");
-    });
-  };
-
-  const handleAceptarRecorte = async () => {
-    if (!completedCrop || !imgRef.current || completedCrop.width === 0 || completedCrop.height === 0) {
-      toast.error("Selecciona un área para recortar arrastrando el ratón sobre la imagen");
-      return;
-    }
-    try {
-      const croppedFile = await getCroppedImg(imgRef.current, completedCrop, originalFileName);
-      setNuevoFirmaArchivo(croppedFile);
-      setModalRecorte(false);
-      setUpImg(null);
-      setCrop(undefined);
-      setCompletedCrop(undefined);
-      toast.success("Recorte aplicado correctamente");
-    } catch (e: any) {
-      toast.error(e.message);
+      }
+      toast.error("No hay ninguna imagen copiada en el portapapeles.");
+    } catch {
+      toast.info("Permite el portapapeles o presiona Ctrl+V directamente en esta ventana.");
     }
   };
 
-  const handleCancelarRecorte = () => {
-    setModalRecorte(false);
-    setUpImg(null);
-    setCrop(undefined);
-    setCompletedCrop(undefined);
+  // Escuchar Ctrl+V automáticamente (en el modal Subir/Reemplazar Firma o en el formulario principal)
+  useEffect(() => {
+    if (modalEditorFirma) return;
+    const handlePasteWindow = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            const destino = modalFirma ? "modal_nube" : "form_directo";
+            abrirEditorConArchivo(file, destino);
+            toast.success("Imagen pegada con Ctrl+V.");
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", handlePasteWindow);
+    return () => window.removeEventListener("paste", handlePasteWindow);
+  }, [modalFirma, modalEditorFirma, abrirEditorConArchivo]);
+
+  const handleEditorComplete = (file: File, previewDataUrl: string) => {
+    if (editorDestino === "modal_nube") {
+      setNuevoFirmaArchivo(file);
+      setNuevoFirmaPreview(previewDataUrl);
+    } else {
+      setFirma(file);
+      setFirmaUrl(null);
+      setFirmaFormPreview(previewDataUrl);
+    }
+    setModalEditorFirma(false);
+    toast.success("Firma recortada y mejorada lista.");
+  };
+
+  const handleCancelarEditor = () => {
+    setModalEditorFirma(false);
   };
   // -----------------------------
 
@@ -254,26 +277,59 @@ export default function GenerarCuentaCobroPage() {
     if (!nuevoFirmaNombre || !nuevoFirmaArchivo) { toast.error("Nombre y archivo son obligatorios."); return; }
     setSubiendoFirma(true);
     try {
+      // Si el usuario escribió un nombre que ya existe en la nube (aunque no haya venido de Reemplazar),
+      // enviamos su publicId original para sobrescribir/limpiar sin crear duplicados.
+      let pidOriginal = reemplazandoPublicId;
+      if (!pidOriginal) {
+        const nomNorm = normalizeString(nuevoFirmaNombre.trim());
+        const existente = firmasCloud.find((f) => normalizeString(f.nombre) === nomNorm);
+        if (existente?.publicId) pidOriginal = existente.publicId;
+      }
+
       const fd = new FormData();
-      fd.append("nombre", nuevoFirmaNombre);
+      fd.append("nombre", nuevoFirmaNombre.trim());
       fd.append("firma", nuevoFirmaArchivo);
+      if (pidOriginal) fd.append("publicIdOriginal", pidOriginal);
+
       const res = await fetch("/api/subir-firma", { method: "POST", body: fd });
       if (!res.ok) { const err = await res.json(); throw new Error(err.error); }
       const data = await res.json();
-      toast.success(`Firma de "${data.nombre}" subida exitosamente.`);
-      setModalFirma(false); setNuevoFirmaNombre(""); setNuevoFirmaArchivo(null);
+      toast.success(
+        pidOriginal
+          ? `Firma de "${data.nombre}" reemplazada exitosamente.`
+          : `Firma de "${data.nombre}" subida exitosamente.`
+      );
+
+      // Si la persona reemplazada ya estaba seleccionada en el formulario principal, actualizar su firma al instante
+      if (nombre && normalizeString(nombre).includes(normalizeString(data.nombre)) || (nombre && normalizeString(data.nombre).includes(normalizeString(nombre)))) {
+        setFirmaUrl(data.url);
+        setFirma(null);
+        setFirmaFormPreview(null);
+      }
+
+      setModalFirma(false);
+      setNuevoFirmaNombre("");
+      setNuevoFirmaArchivo(null);
+      setNuevoFirmaPreview(null);
+      setReemplazandoPublicId(null);
+      setUpImg(null);
       await cargarDatos(true);
     } catch (err: any) { toast.error(err.message); }
     finally { setSubiendoFirma(false); }
   };
 
-  const handleEliminarFirmaCloud = async (nombreFirma: string) => {
-    if (!window.confirm(`¿Seguro que deseas eliminar permanentemente la firma de "${nombreFirma}" de la nube?`)) return;
+  const handleEliminarFirmaCloud = async (firmaObj: FirmaEntry) => {
+    if (!window.confirm(`¿Seguro que deseas eliminar permanentemente la firma de "${firmaObj.nombre}" de la nube?`)) return;
     setProcesandoAccion(true);
     try {
-      const res = await fetch(`/api/borrar-firma?nombre=${encodeURIComponent(nombreFirma)}`, { method: "DELETE" });
+      const qs = new URLSearchParams({ nombre: firmaObj.nombre });
+      if (firmaObj.publicId) qs.set("publicId", firmaObj.publicId);
+      const res = await fetch(`/api/borrar-firma?${qs.toString()}`, { method: "DELETE" });
       if (!res.ok) { const err = await res.json(); throw new Error(err.error); }
-      toast.success("Firma eliminada de la nube.");
+      if (firmaUrl && firmaUrl.includes(firmaObj.url.split("?")[0])) {
+        setFirmaUrl(null);
+      }
+      toast.success("Firma eliminada definitivamente de la nube.");
       await cargarDatos(true);
     } catch (err: any) {
       toast.error(err.message);
@@ -301,10 +357,13 @@ export default function GenerarCuentaCobroPage() {
     }
   };
 
-  const handleReemplazarFirma = (nombreFirma: string) => {
+  const handleReemplazarFirma = (firmaObj: FirmaEntry) => {
     setModalGestionFirmas(false);
-    setNuevoFirmaNombre(nombreFirma);
+    setNuevoFirmaNombre(firmaObj.nombre);
+    setReemplazandoPublicId(firmaObj.publicId || null);
     setNuevoFirmaArchivo(null);
+    setNuevoFirmaPreview(null);
+    setUpImg(null);
     setModalFirma(true);
   };
 
@@ -419,10 +478,10 @@ export default function GenerarCuentaCobroPage() {
               </button>
             </div>
             <div style={{ display: "flex", gap: 10 }}>
-              <button onClick={() => setModalGestionFirmas(true)} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#fef2f2", border: "1.5px solid #fecaca", borderRadius: 14, color: "#dc2626", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
+              <button onClick={() => { setFiltroGestionFirmas(""); setModalGestionFirmas(true); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#fef2f2", border: "1.5px solid #fecaca", borderRadius: 14, color: "#dc2626", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
                 <ImageIcon size={16} /> Gestionar Firmas
               </button>
-              <button onClick={() => { setNuevoFirmaNombre(""); setNuevoFirmaArchivo(null); setModalFirma(true); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 14, color: "#1d4ed8", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
+              <button onClick={() => { setNuevoFirmaNombre(""); setNuevoFirmaArchivo(null); setNuevoFirmaPreview(null); setReemplazandoPublicId(null); setUpImg(null); setModalFirma(true); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 14, color: "#1d4ed8", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
                 <PenTool size={16} /> Subir Firma
               </button>
             </div>
@@ -494,18 +553,41 @@ export default function GenerarCuentaCobroPage() {
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <label style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Firma (Imagen opcional)</label>
-              <div style={{ border: "2px dashed #cbd5e1", borderRadius: 16, padding: 24, textAlign: "center" as const, background: firmaUrl ? "#dcfce7" : "#f8fafc", cursor: "pointer", position: "relative" as const, transition: "all 0.2s" }}>
-                <input type="file" accept="image/png, image/jpeg, image/jpg"
-                  onChange={(e) => { if (e.target.files && e.target.files.length > 0) { setFirma(e.target.files[0]); setFirmaUrl(null); } }}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <label style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Firma (Imagen opcional)</label>
+                <button
+                  type="button"
+                  onClick={() => pegarImagenPortapapeles("form_directo")}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 5, background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", borderRadius: 8, padding: "4px 10px", fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}
+                >
+                  <Clipboard size={12} /> Pegar y editar firma
+                </button>
+              </div>
+              <div style={{ border: "2px dashed #cbd5e1", borderRadius: 16, padding: 20, textAlign: "center" as const, background: firmaUrl || firma ? "#dcfce7" : "#f8fafc", cursor: "pointer", position: "relative" as const, transition: "all 0.2s" }}>
+                <input type="file" accept="image/png, image/jpeg, image/jpg, image/webp"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) {
+                      abrirEditorConArchivo(e.target.files[0], "form_directo");
+                      e.target.value = "";
+                    }
+                  }}
                   style={{ position: "absolute" as const, inset: 0, opacity: 0, cursor: "pointer", width: "100%", zIndex: 10 }} />
-                <UploadCloud size={28} style={{ color: firmaUrl ? "#22c55e" : "#94a3b8", margin: "0 auto 8px", position: "relative", zIndex: 5 }} />
-                {firma ? (
-                  <p style={{ margin: 0, fontSize: 14, fontWeight: 700, color: "#3b82f6", position: "relative", zIndex: 5 }}>{firma.name}</p>
-                ) : firmaUrl ? (
-                  <p style={{ margin: 0, fontSize: 14, fontWeight: 700, color: "#22c55e", position: "relative", zIndex: 5 }}>✅ Firma detectada o seleccionada</p>
+                {firmaFormPreview || firmaUrl ? (
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, position: "relative", zIndex: 5 }}>
+                    <img
+                      src={firmaFormPreview || firmaUrl || ""}
+                      alt="Firma seleccionada"
+                      style={{ maxHeight: 72, maxWidth: "100%", objectFit: "contain", background: "rgba(255,255,255,0.75)", borderRadius: 8, padding: 4 }}
+                    />
+                    <p style={{ margin: 0, fontSize: 12.5, fontWeight: 700, color: "#15803d" }}>
+                      {firma ? `✅ ${firma.name} (lista y mejorada)` : "✅ Firma detectada o seleccionada"}
+                    </p>
+                  </div>
                 ) : (
-                  <p style={{ margin: 0, fontSize: 13, color: "#64748b", position: "relative", zIndex: 5 }}>Sube una imagen (PNG o JPG) o selecciona un nombre arriba</p>
+                  <>
+                    <UploadCloud size={28} style={{ color: "#94a3b8", margin: "0 auto 8px", position: "relative", zIndex: 5 }} />
+                    <p style={{ margin: 0, fontSize: 13, color: "#64748b", position: "relative", zIndex: 5 }}>Sube una imagen (PNG o JPG), pégala arriba o selecciona un nombre</p>
+                  </>
                 )}
               </div>
               
@@ -543,36 +625,76 @@ export default function GenerarCuentaCobroPage() {
 
       {/* MODAL GESTIONAR FIRMAS */}
       <AnimatePresence>
-        {modalGestionFirmas && (
+        {modalGestionFirmas && (() => {
+          const palabrasFiltro = normalizeString(filtroGestionFirmas)
+            .split(/\s+/)
+            .filter(Boolean);
+          const firmasFiltradas =
+            palabrasFiltro.length === 0
+              ? firmasCloud
+              : firmasCloud.filter((f) => {
+                  const nomNorm = normalizeString(f.nombre);
+                  return palabrasFiltro.every((p) => nomNorm.includes(p));
+                });
+
+          return (
           <motion.div style={modalOverlay} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setModalGestionFirmas(false)}>
             <motion.div style={{...modalBox, maxWidth: 540}} initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} onClick={(e) => e.stopPropagation()}>
               <button onClick={() => setModalGestionFirmas(false)} style={{ position: "absolute", top: 16, right: 16, background: "none", border: "none", cursor: "pointer", color: "#94a3b8" }}><X size={20} /></button>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
                 <div style={{ width: 40, height: 40, background: "#fef2f2", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>
                   <ImageIcon size={20} style={{ color: "#dc2626" }} />
                 </div>
                 <div>
                   <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: "#0f172a" }}>Firmas en la Nube</h2>
-                  <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>{firmasCloud.length} firmas disponibles</p>
+                  <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>
+                    {filtroGestionFirmas.trim()
+                      ? `Mostrando ${firmasFiltradas.length} de ${firmasCloud.length} firmas`
+                      : `${firmasCloud.length} firmas disponibles`}
+                  </p>
                 </div>
               </div>
-              <div style={{ maxHeight: 400, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, paddingRight: 8, flex: 1 }}>
-                {firmasCloud.map((f, i) => (
-                  <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", background: "#f8fafc", borderRadius: 12, border: "1px solid #e2e8f0" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                      <div style={{ width: 60, height: 40, background: "#fff", borderRadius: 8, border: "1px solid #cbd5e1", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
+
+              {/* Buscador instantáneo de firmas (filtra al escribir, ignora tildes y orden de palabras) */}
+              <div style={{ position: "relative", marginBottom: 12 }}>
+                <Search size={15} style={{ position: "absolute", left: 13, top: "50%", transform: "translateY(-50%)", color: "#94a3b8", pointerEvents: "none" }} />
+                <input
+                  type="text"
+                  autoFocus
+                  value={filtroGestionFirmas}
+                  onChange={(e) => setFiltroGestionFirmas(e.target.value)}
+                  placeholder="Escribe el nombre para filtrar firmas..."
+                  style={{ ...inputStyle, width: "100%", boxSizing: "border-box" as const, padding: "10px 36px 10px 36px", fontSize: 13.5 }}
+                />
+                {filtroGestionFirmas && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroGestionFirmas("")}
+                    title="Limpiar búsqueda"
+                    style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "#e2e8f0", border: "none", borderRadius: "50%", width: 20, height: 20, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#475569" }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+
+              <div style={{ maxHeight: 380, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, paddingRight: 8, flex: 1 }}>
+                {firmasFiltradas.map((f, i) => (
+                  <div key={f.publicId || i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", background: "#f8fafc", borderRadius: 12, border: "1px solid #e2e8f0" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+                      <div style={{ width: 64, height: 40, background: "repeating-conic-gradient(#e2e8f0 0% 25%, #ffffff 0% 50%) 0 0 / 10px 10px", borderRadius: 8, border: "1px solid #cbd5e1", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                         <img src={f.url} alt={f.nombre} style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />
                       </div>
-                      <span style={{ fontSize: 14, fontWeight: 600, color: "#0f172a" }}>{f.nombre}</span>
+                      <span style={{ fontSize: 14, fontWeight: 600, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.nombre}</span>
                     </div>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                       <button onClick={() => setFirmaVistaPrevia(f)} style={{ background: "#f0fdf4", color: "#16a34a", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Ver Firma">
                         <Eye size={14} />
                       </button>
-                      <button disabled={procesandoAccion} onClick={() => handleReemplazarFirma(f.nombre)} style={{ background: "#eff6ff", color: "#3b82f6", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Reemplazar Firma">
+                      <button disabled={procesandoAccion} onClick={() => handleReemplazarFirma(f)} style={{ background: "#eff6ff", color: "#3b82f6", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Reemplazar Firma">
                         <Edit2 size={14} />
                       </button>
-                      <button disabled={procesandoAccion} onClick={() => handleEliminarFirmaCloud(f.nombre)} style={{ background: "#fef2f2", color: "#ef4444", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Eliminar Firma">
+                      <button disabled={procesandoAccion} onClick={() => handleEliminarFirmaCloud(f)} style={{ background: "#fef2f2", color: "#ef4444", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Eliminar Firma">
                         <Trash2 size={14} />
                       </button>
                     </div>
@@ -581,10 +703,25 @@ export default function GenerarCuentaCobroPage() {
                 {firmasCloud.length === 0 && (
                   <p style={{ textAlign: "center", color: "#64748b", fontSize: 14, marginTop: 20 }}>No hay firmas en la nube aún.</p>
                 )}
+                {firmasCloud.length > 0 && firmasFiltradas.length === 0 && (
+                  <div style={{ textAlign: "center", padding: "24px 12px", color: "#64748b" }}>
+                    <p style={{ margin: "0 0 10px", fontSize: 13.5 }}>
+                      No se encontraron firmas para <strong>&ldquo;{filtroGestionFirmas}&rdquo;</strong>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setFiltroGestionFirmas("")}
+                      style={{ background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}
+                    >
+                      Limpiar búsqueda
+                    </button>
+                  </div>
+                )}
               </div>
             </motion.div>
           </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* LIGHTBOX VISTA PREVIA FIRMA */}
@@ -629,13 +766,13 @@ export default function GenerarCuentaCobroPage() {
               </div>
               <div style={{ display: "flex", gap: 10, width: "100%" }}>
                 <button
-                  onClick={() => { setFirmaVistaPrevia(null); handleReemplazarFirma(firmaVistaPrevia.nombre); }}
+                  onClick={() => { const f = firmaVistaPrevia; setFirmaVistaPrevia(null); handleReemplazarFirma(f); }}
                   style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 16px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 12, color: "#1d4ed8", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}
                 >
                   <Edit2 size={14} /> Reemplazar
                 </button>
                 <button
-                  onClick={() => { const nombre = firmaVistaPrevia.nombre; setFirmaVistaPrevia(null); handleEliminarFirmaCloud(nombre); }}
+                  onClick={() => { const f = firmaVistaPrevia; setFirmaVistaPrevia(null); handleEliminarFirmaCloud(f); }}
                   style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 16px", background: "#fef2f2", border: "1.5px solid #fecaca", borderRadius: 12, color: "#dc2626", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}
                 >
                   <Trash2 size={14} /> Eliminar
@@ -646,37 +783,151 @@ export default function GenerarCuentaCobroPage() {
         )}
       </AnimatePresence>
 
-      {/* MODAL SUBIR FIRMA */}
+      {/* MODAL SUBIR / REEMPLAZAR FIRMA */}
       <AnimatePresence>
         {modalFirma && (
           <motion.div style={modalOverlay} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setModalFirma(false)}>
-            <motion.div style={modalBox} initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} onClick={(e) => e.stopPropagation()}>
+            <motion.div style={{ ...modalBox, maxWidth: 480 }} initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} onClick={(e) => e.stopPropagation()}>
               <button onClick={() => setModalFirma(false)} style={{ position: "absolute", top: 16, right: 16, background: "none", border: "none", cursor: "pointer", color: "#94a3b8" }}><X size={20} /></button>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
-                <div style={{ width: 40, height: 40, background: "#eff6ff", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <PenTool size={20} style={{ color: "#3b82f6" }} />
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 18 }}>
+                <div style={{ width: 40, height: 40, background: reemplazandoPublicId ? "#fef3c7" : "#eff6ff", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <PenTool size={20} style={{ color: reemplazandoPublicId ? "#d97706" : "#3b82f6" }} />
                 </div>
-                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: "#0f172a" }}>Subir / Reemplazar Firma</h2>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: "#0f172a" }}>
+                    {reemplazandoPublicId ? "Reemplazar Firma" : "Subir / Reemplazar Firma"}
+                  </h2>
+                  <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "#64748b" }}>
+                    Recorta, quita el fondo, mejora nitidez o pega con Ctrl+V
+                  </p>
+                </div>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <label style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Nombre de la persona *</label>
                   <input type="text" value={nuevoFirmaNombre} onChange={(e) => setNuevoFirmaNombre(e.target.value)} placeholder="Ej. Maria Lopez" style={inputStyle} />
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <label style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Imagen de la firma *</label>
-                  <div style={{ border: "2px dashed #cbd5e1", borderRadius: 14, padding: 20, textAlign: "center" as const, background: nuevoFirmaArchivo ? "#dcfce7" : "#f8fafc", cursor: "pointer", position: "relative" as const }}>
-                    <input type="file" accept="image/png, image/jpeg, image/jpg"
-                      onChange={onSelectFileParaRecorte}
-                      style={{ position: "absolute" as const, inset: 0, opacity: 0, cursor: "pointer", width: "100%" }} />
-                    <UploadCloud size={24} style={{ color: nuevoFirmaArchivo ? "#22c55e" : "#94a3b8", margin: "0 auto 6px" }} />
-                    <p style={{ margin: 0, fontSize: 13, color: nuevoFirmaArchivo ? "#15803d" : "#64748b", fontWeight: nuevoFirmaArchivo ? 700 : 400 }}>
-                      {nuevoFirmaArchivo ? nuevoFirmaArchivo.name + " (Recortada/Lista)" : "Selecciona PNG o JPG para recortar"}
-                    </p>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <label style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Imagen de la firma *</label>
+                    <button
+                      type="button"
+                      onClick={() => pegarImagenPortapapeles("modal_nube")}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        background: "#ecfdf5",
+                        color: "#047857",
+                        border: "1px solid #a7f3d0",
+                        borderRadius: 8,
+                        padding: "5px 10px",
+                        fontSize: 11.5,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      <Clipboard size={13} /> Pegar imagen (Ctrl+V)
+                    </button>
                   </div>
+
+                  {/* Zona de subida + Drag & Drop + Vista previa lista */}
+                  <div
+                    onDragOver={(e) => { e.preventDefault(); setArrastrandoFirma(true); }}
+                    onDragLeave={() => setArrastrandoFirma(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setArrastrandoFirma(false);
+                      const f = e.dataTransfer?.files?.[0];
+                      if (f) abrirEditorConArchivo(f, "modal_nube");
+                    }}
+                    style={{
+                      border: arrastrandoFirma ? "2px dashed #10b981" : "2px dashed #cbd5e1",
+                      borderRadius: 14,
+                      padding: nuevoFirmaPreview ? 14 : 20,
+                      textAlign: "center" as const,
+                      background: arrastrandoFirma ? "#ecfdf5" : nuevoFirmaArchivo ? "#f0fdf4" : "#f8fafc",
+                      cursor: "pointer",
+                      position: "relative" as const,
+                      transition: "all 0.15s",
+                    }}
+                  >
+                    <input
+                      type="file"
+                      accept="image/png, image/jpeg, image/jpg, image/webp"
+                      onChange={onSelectFileParaRecorte}
+                      style={{ position: "absolute" as const, inset: 0, opacity: 0, cursor: "pointer", width: "100%" }}
+                    />
+                    {nuevoFirmaPreview ? (
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                        <div style={{ width: "100%", height: 110, background: "repeating-conic-gradient(#e2e8f0 0% 25%, #ffffff 0% 50%) 0 0 / 12px 12px", borderRadius: 10, border: "1px solid #bbf7d0", display: "flex", alignItems: "center", justifyContent: "center", padding: 8 }}>
+                          <img src={nuevoFirmaPreview} alt="Firma procesada" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />
+                        </div>
+                        <p style={{ margin: 0, fontSize: 12, color: "#15803d", fontWeight: 700 }}>
+                          ✅ Firma limpia y lista (clic o Ctrl+V para cambiar imagen)
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <UploadCloud size={26} style={{ color: "#94a3b8", margin: "0 auto 6px" }} />
+                        <p style={{ margin: 0, fontSize: 13, color: "#475569", fontWeight: 700 }}>
+                          Selecciona, arrastra o pega (Ctrl+V) una imagen
+                        </p>
+                        <p style={{ margin: "4px 0 0", fontSize: 11.5, color: "#64748b" }}>
+                          Incluye recorte, blanco y negro, nitidez y quitar fondo
+                        </p>
+                      </>
+                    )}
+                  </div>
+
+                  {nuevoFirmaPreview && upImg && (
+                    <button
+                      type="button"
+                      onClick={() => { setEditorDestino("modal_nube"); setModalEditorFirma(true); }}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                        padding: "8px 12px",
+                        background: "#f8fafc",
+                        border: "1.5px solid #cbd5e1",
+                        borderRadius: 10,
+                        color: "#334155",
+                        fontWeight: 700,
+                        fontSize: 12,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      <Wand2 size={14} color="#059669" /> Volver a ajustar recorte, nitidez o fondo
+                    </button>
+                  )}
                 </div>
-                <button onClick={handleSubirFirma} disabled={subiendoFirma} style={{ marginTop: 6, background: subiendoFirma ? "#93c5fd" : "#3b82f6", color: "#fff", border: "none", borderRadius: 12, padding: "12px 20px", fontSize: 14, fontWeight: 800, cursor: subiendoFirma ? "not-allowed" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, fontFamily: "inherit" }}>
-                  {subiendoFirma ? (<><Loader2 size={16} className="animate-spin" /> Subiendo...</>) : (<><UploadCloud size={16} /> Subir Firma</>)}
+
+                <button
+                  onClick={handleSubirFirma}
+                  disabled={subiendoFirma || !nuevoFirmaArchivo || !nuevoFirmaNombre.trim()}
+                  style={{
+                    marginTop: 4,
+                    background: subiendoFirma || !nuevoFirmaArchivo || !nuevoFirmaNombre.trim() ? "#93c5fd" : "linear-gradient(135deg, #2563eb, #3b82f6)",
+                    color: "#fff",
+                    border: "none",
+                    borderRadius: 12,
+                    padding: "12px 20px",
+                    fontSize: 14,
+                    fontWeight: 800,
+                    cursor: subiendoFirma || !nuevoFirmaArchivo || !nuevoFirmaNombre.trim() ? "not-allowed" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                    fontFamily: "inherit",
+                  }}
+                >
+                  {subiendoFirma ? (<><Loader2 size={16} className="animate-spin" /> Subiendo...</>) : (<><UploadCloud size={16} /> {reemplazandoPublicId ? "Guardar Firma Reemplazada" : "Subir Firma"}</>)}
                 </button>
               </div>
             </motion.div>
@@ -684,35 +935,15 @@ export default function GenerarCuentaCobroPage() {
         )}
       </AnimatePresence>
 
-      {/* MODAL RECORTE DE FIRMA */}
+      {/* EDITOR PROFESIONAL DE FIRMA (Recorte + Nitidez + Blanco y Negro + Quitar Fondo) */}
       <AnimatePresence>
-        {modalRecorte && upImg && (
-          <motion.div style={{...modalOverlay, zIndex: 110}} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-            <motion.div style={{...modalBox, maxWidth: 600}} initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
-                <div style={{ width: 40, height: 40, background: "#fef9c3", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <CropIcon size={20} style={{ color: "#ca8a04" }} />
-                </div>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: "#0f172a" }}>Recortar Firma</h2>
-                  <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>Arrastra para enmarcar únicamente la firma</p>
-                </div>
-              </div>
-              <div style={{ background: "#f1f5f9", borderRadius: 12, overflow: "hidden", display: "flex", justifyContent: "center", alignItems: "center", maxHeight: 400 }}>
-                <ReactCrop crop={crop} onChange={(_, percentCrop) => setCrop(percentCrop)} onComplete={(c) => setCompletedCrop(c)}>
-                  <img ref={imgRef} src={upImg} alt="Crop me" style={{ maxHeight: 400, objectFit: "contain" }} />
-                </ReactCrop>
-              </div>
-              <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
-                <button onClick={handleCancelarRecorte} style={{ flex: 1, padding: "12px", background: "#f8fafc", border: "1.5px solid #e2e8f0", borderRadius: 12, color: "#475569", fontWeight: 700, cursor: "pointer" }}>
-                  Cancelar
-                </button>
-                <button onClick={handleAceptarRecorte} style={{ flex: 1, padding: "12px", background: "#22c55e", border: "none", borderRadius: 12, color: "#fff", fontWeight: 700, cursor: "pointer" }}>
-                  Aplicar Recorte
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
+        {modalEditorFirma && upImg && (
+          <EditorFirma
+            imageSrc={upImg}
+            fileName={originalFileName}
+            onCancel={handleCancelarEditor}
+            onComplete={handleEditorComplete}
+          />
         )}
       </AnimatePresence>
 
