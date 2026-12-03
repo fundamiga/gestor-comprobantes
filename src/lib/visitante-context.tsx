@@ -70,6 +70,23 @@ function obtenerOCrearDeviceId(): string {
   }
 }
 
+function normalizarComparacion(txt: string): string {
+  return txt
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function saludoYaIncluyeNombre(saludo: string, nombre: string): boolean {
+  const s = normalizarComparacion(saludo);
+  const n = normalizarComparacion(nombre);
+  if (!s || !n) return false;
+  if (s.includes(n)) return true;
+  const primerNombre = n.split(/\s+/)[0];
+  return primerNombre.length >= 3 && s.includes(primerNombre);
+}
+
 function obtenerSaludoSegunHora(): string {
   try {
     const horaStr = new Date().toLocaleString("en-US", {
@@ -166,11 +183,20 @@ export function VisitanteProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("abrir-panel-accesos", onOpen);
   }, []);
 
-  const textoSaludo = saludoPersonalizado
+  const incluyeNombre =
+    Boolean(saludoPersonalizado && nombre) &&
+    saludoYaIncluyeNombre(saludoPersonalizado!, nombre!);
+
+  const tituloSaludo = !nombre
+    ? ""
+    : saludoPersonalizado && incluyeNombre
     ? saludoPersonalizado
-    : nombre
-    ? `${obtenerSaludoSegunHora()}, ${nombre}!`
-    : "";
+    : `${obtenerSaludoSegunHora()}, ${nombre}!`;
+
+  const subtituloSaludo =
+    saludoPersonalizado && !incluyeNombre
+      ? saludoPersonalizado
+      : "Qué gusto verte en Fundamiga · Todo listo para trabajar";
 
   return (
     <VisitanteCtx.Provider
@@ -232,10 +258,17 @@ export function VisitanteProvider({ children }: { children: ReactNode }) {
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 14.5, fontWeight: 900, lineHeight: 1.2 }}>
-                {textoSaludo}
+                {tituloSaludo}
               </div>
-              <div style={{ fontSize: 11.5, color: "rgba(255,255,255,0.88)", marginTop: 2 }}>
-                Qué gusto verte en Fundamiga · Todo listo para trabajar
+              <div
+                style={{
+                  fontSize: saludoPersonalizado && !incluyeNombre ? 12.5 : 11.5,
+                  fontWeight: saludoPersonalizado && !incluyeNombre ? 600 : 500,
+                  color: saludoPersonalizado && !incluyeNombre ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.88)",
+                  marginTop: 2,
+                }}
+              >
+                {subtituloSaludo}
               </div>
             </div>
             <button

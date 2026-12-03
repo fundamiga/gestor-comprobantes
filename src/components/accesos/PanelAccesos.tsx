@@ -675,7 +675,7 @@ export function PanelAccesos({
                                       type="text"
                                       value={editSaludo}
                                       onChange={(e) => setEditSaludo(e.target.value)}
-                                      placeholder="Vacío = Buenos días/tardes automático"
+                                      placeholder="Ej. ¿Cómo has estado? (se muestra junto al nombre)"
                                       style={{
                                         width: "100%",
                                         boxSizing: "border-box",
