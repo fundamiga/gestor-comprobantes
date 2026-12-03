@@ -1,4 +1,5 @@
 import { extraerTextoPdf } from "@/lib/pdf-reader";
+import { mejorarFirmaEnCloudinary } from "@/lib/firma-server";
 import { MESES, TIPOS_DOCUMENTO } from "@/lib/constantes";
 import {
   analizarConsecutivos,
@@ -23,6 +24,7 @@ import type {
   NavegacionAccion,
   DocumentoEncontradoAccion,
   TrabajadorEncontradoAccion,
+  FirmaMejoradaAccion,
   InformeAuditoriaPayload,
 } from "@/types/asistente";
 
@@ -33,16 +35,26 @@ export type {
   NavegacionAccion,
   DocumentoEncontradoAccion,
   TrabajadorEncontradoAccion,
+  FirmaMejoradaAccion,
   InformeAuditoriaPayload,
 };
 
 // ─── Caché y búsqueda de firmas en Cloudinary ─────────────────────────────────
 
-let cachedFirmas: { nombre: string; nombreOriginal: string; url: string; carpeta: string }[] = [];
+interface FirmaCacheEntry {
+  nombre: string;
+  nombreOriginal: string;
+  url: string;
+  publicId: string;
+  carpeta: string;
+  createdAt: string;
+}
+
+let cachedFirmas: FirmaCacheEntry[] = [];
 let lastFetchFirmas = 0;
 const CACHE_TTL_FIRMAS_MS = 3 * 60 * 1000;
 
-export async function obtenerTodasLasFirmas(forzar = false) {
+export async function obtenerTodasLasFirmas(forzar = false): Promise<FirmaCacheEntry[]> {
   const now = Date.now();
   if (!forzar && cachedFirmas.length > 0 && now - lastFetchFirmas < CACHE_TTL_FIRMAS_MS) {
     return cachedFirmas;
@@ -59,8 +71,7 @@ export async function obtenerTodasLasFirmas(forzar = false) {
     "firmas/trabajadors",
   ];
 
-  const todas: { nombre: string; nombreOriginal: string; url: string; carpeta: string }[] = [];
-  const seen = new Set<string>();
+  const porNombre = new Map<string, FirmaCacheEntry>();
 
   await Promise.all(
     subCarpetas.map(async (carpeta) => {
@@ -76,21 +87,24 @@ export async function obtenerTodasLasFirmas(forzar = false) {
 
           const res = await fetch(
             `https://api.cloudinary.com/v1_1/${cloudName}/resources/image?${params.toString()}`,
-            { headers: { Authorization: `Basic ${auth}` } }
+            { headers: { Authorization: `Basic ${auth}` }, cache: "no-store" }
           );
           if (!res.ok) break;
           const data = await res.json();
           for (const r of data.resources || []) {
             const rawName = (r.display_name || r.public_id.split("/").pop() || "").replace(/_/g, " ").trim();
             const normName = normalizarTexto(rawName);
-            if (!seen.has(normName)) {
-              seen.add(normName);
-              todas.push({
-                nombre: normName,
-                nombreOriginal: rawName.replace(/\b\w/g, (c: string) => c.toUpperCase()),
-                url: r.secure_url,
-                carpeta,
-              });
+            const item: FirmaCacheEntry = {
+              nombre: normName,
+              nombreOriginal: rawName.replace(/\b\w/g, (c: string) => c.toUpperCase()),
+              url: r.secure_url,
+              publicId: r.public_id,
+              carpeta,
+              createdAt: r.created_at || "",
+            };
+            const prev = porNombre.get(normName);
+            if (!prev || (Date.parse(item.createdAt) || 0) >= (Date.parse(prev.createdAt) || 0)) {
+              porNombre.set(normName, item);
             }
           }
           nextCursor = data.next_cursor;
@@ -99,6 +113,7 @@ export async function obtenerTodasLasFirmas(forzar = false) {
     })
   );
 
+  const todas = Array.from(porNombre.values());
   if (todas.length > 0) {
     cachedFirmas = todas;
     lastFetchFirmas = now;
@@ -106,10 +121,10 @@ export async function obtenerTodasLasFirmas(forzar = false) {
   return cachedFirmas;
 }
 
-export function buscarFirmaEnLista(
+export function buscarObjetoFirmaEnLista<T extends { nombre: string; url: string }>(
   nombres: string[],
-  listaFirmas: { nombre: string; url: string }[]
-): string | null {
+  listaFirmas: T[]
+): T | null {
   for (const nombre of nombres) {
     if (!nombre) continue;
     const norm = normalizarTexto(nombre);
@@ -118,19 +133,19 @@ export function buscarFirmaEnLista(
 
     // 1. Exacta
     const ex = listaFirmas.find((f) => f.nombre === norm);
-    if (ex) return ex.url;
+    if (ex) return ex;
 
     // 2. Todas las palabras presentes en el nombre de firma
     if (palabras.length >= 2) {
       const ct = listaFirmas.find((f) => palabras.every((p) => f.nombre.includes(p)));
-      if (ct) return ct.url;
+      if (ct) return ct;
 
       // 2b. Inverso: todas las palabras de la firma presentes en el nombre buscado
       const inv = listaFirmas.find((f) => {
         const fw = f.nombre.split(/\s+/).filter((w) => w.length >= 2);
         return fw.length >= 2 && fw.every((w) => norm.includes(w));
       });
-      if (inv) return inv.url;
+      if (inv) return inv;
 
       // 3. Al menos 2 palabras clave (>3 chars)
       const best = listaFirmas.find((f) => {
@@ -140,13 +155,20 @@ export function buscarFirmaEnLista(
         }
         return matches >= 2;
       });
-      if (best) return best.url;
+      if (best) return best;
     } else if (palabras.length === 1 && palabras[0].length >= 4) {
       const single = listaFirmas.find((f) => f.nombre.includes(palabras[0]));
-      if (single) return single.url;
+      if (single) return single;
     }
   }
   return null;
+}
+
+export function buscarFirmaEnLista(
+  nombres: string[],
+  listaFirmas: { nombre: string; url: string }[]
+): string | null {
+  return buscarObjetoFirmaEnLista(nombres, listaFirmas)?.url ?? null;
 }
 
 // ─── Helpers de fechas, períodos y extracción PDF ─────────────────────────────
@@ -655,6 +677,41 @@ export const GEMINI_TOOLS_DECLARATIONS = [
               description: "Si es true, cruza los DS incompletos contra las firmas de Cloudinary para incluir el listado en el PDF.",
             },
           },
+        },
+      },
+      {
+        name: "mejorar_firma_contratista",
+        description:
+          "Mejora automáticamente en la nube la firma digital ya guardada de un contratista cuando al usuario no le gustó cómo salió en una cuenta de cobro: quita el fondo gris/papel (PNG transparente), la convierte a blanco y negro (tinta negra nítida), aumenta la nitidez/grosor del trazo, recorta bordes vacíos y actualiza el archivo en Cloudinary para que la cuenta de cobro se regenere limpia de inmediato.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            nombre: {
+              type: "STRING",
+              description: "Nombre del contratista cuya firma se va a mejorar (ej: 'Melissa Garzón', 'Kensy Franco').",
+            },
+            quitarFondo: {
+              type: "BOOLEAN",
+              description: "Si es true (recomendado por defecto), elimina el fondo del papel dejándola transparente.",
+            },
+            blancoYNegro: {
+              type: "BOOLEAN",
+              description: "Si es true (recomendado por defecto), convierte la tinta a negro puro nítido. Pon false solo si el usuario pide conservar el color azul/original.",
+            },
+            nitidez: {
+              type: "NUMBER",
+              description: "Nivel de nitidez/enfoque de 0 a 100 (por defecto 65; sube a 85 si pide más nítida).",
+            },
+            intensidadTinta: {
+              type: "NUMBER",
+              description: "Fuerza/grosor de la tinta de 0 a 100 (por defecto 62; sube a 82 si pide más oscura o más gruesa).",
+            },
+            umbralFondo: {
+              type: "NUMBER",
+              description: "Agresividad de limpieza de fondo de 120 a 248 (por defecto 215; sube a 230 si todavía quedan manchas grises o baja a 185 si el trazo es muy clarito).",
+            },
+          },
+          required: ["nombre"],
         },
       },
     ],
@@ -1488,6 +1545,83 @@ export async function ejecutarHerramienta(
         saltosIntermensuales: payload.saltosIntermensuales.length,
         firmasPendientesCount: firmasPendientes?.length ?? 0,
       };
+    }
+
+    // 14. MEJORAR FIRMA DE UN CONTRATISTA AUTOMÁTICAMENTE EN LA NUBE
+    case "mejorar_firma_contratista": {
+      const nombre = String(args.nombre || "").trim();
+      if (!nombre) {
+        return { error: "Necesito el nombre de la persona cuya firma quieres mejorar." };
+      }
+
+      const listaFirmas = await obtenerTodasLasFirmas(true);
+      const firmaObj = buscarObjetoFirmaEnLista([nombre], listaFirmas);
+      if (!firmaObj) {
+        return {
+          error: `No encontré ninguna firma registrada en Cloudinary para "${nombre}". El usuario puede subirla o pegarla con Ctrl+V en Cuentas de Cobro & Firmas.`,
+        };
+      }
+
+      const quitarFondo = args.quitarFondo !== undefined ? Boolean(args.quitarFondo) : true;
+      const blancoYNegro = args.blancoYNegro !== undefined ? Boolean(args.blancoYNegro) : true;
+      const nitidez = args.nitidez !== undefined ? Number(args.nitidez) : 65;
+      const intensidadTinta = args.intensidadTinta !== undefined ? Number(args.intensidadTinta) : 62;
+      const umbralFondo = args.umbralFondo !== undefined ? Number(args.umbralFondo) : 215;
+
+      try {
+        const resultado = await mejorarFirmaEnCloudinary({
+          nombre: firmaObj.nombreOriginal,
+          publicId: firmaObj.publicId,
+          urlActual: firmaObj.url,
+          ajustes: {
+            quitarFondo,
+            blancoYNegro,
+            autoTrim: true,
+            nitidez,
+            intensidadTinta,
+            umbralFondo,
+          },
+        });
+
+        // Actualizar inmediatamente el caché en memoria para que si Amiga IA regenera
+        // la cuenta de cobro en el siguiente paso del mismo turno, ya use la firma nueva!
+        firmaObj.url = resultado.urlNueva;
+        lastFetchFirmas = Date.now();
+
+        const etiquetas: string[] = [];
+        if (quitarFondo) etiquetas.push("Sin fondo (PNG transparente)");
+        if (blancoYNegro) etiquetas.push("Blanco y Negro");
+        if (nitidez > 0) etiquetas.push(`Nitidez ${nitidez}%`);
+        if (intensidadTinta > 72) etiquetas.push("Trazo reforzado");
+        etiquetas.push("Auto-márgenes");
+
+        acciones.firmasMejoradas.push({
+          nombre: resultado.nombre,
+          publicId: resultado.publicId,
+          urlAnterior: resultado.urlAnterior,
+          urlNueva: resultado.urlNueva,
+          width: resultado.width,
+          height: resultado.height,
+          resumenAjustes: etiquetas.join(" · "),
+        });
+
+        acciones.herramientasUsadas.push({
+          nombre: name,
+          etiqueta: "Mejora Automática de Firma",
+          detalle: `${resultado.nombre} (${resultado.width}×${resultado.height}px)`,
+        });
+
+        return {
+          exito: true,
+          nombre: resultado.nombre,
+          urlNueva: resultado.urlNueva,
+          dimensiones: `${resultado.width}x${resultado.height}`,
+          ajustesAplicados: etiquetas.join(", "),
+          nota: "La firma ya quedó actualizada y guardada en Cloudinary. Si estabas generando una cuenta de cobro para esta persona, llama ahora a generar_cuentas_cobro para entregarle el PDF nuevo con esta firma mejorada.",
+        };
+      } catch (e: any) {
+        return { error: `No se pudo procesar la firma de ${firmaObj.nombreOriginal}: ${e.message}` };
+      }
     }
 
     default:

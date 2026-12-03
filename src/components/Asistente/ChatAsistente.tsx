@@ -42,6 +42,7 @@ import type {
   ContratoAccion,
   DocumentoEncontradoAccion,
   TrabajadorEncontradoAccion,
+  FirmaMejoradaAccion,
   NavegacionAccion,
   InformeAuditoriaPayload,
 } from "@/types/asistente";
@@ -102,6 +103,7 @@ interface Mensaje {
   informePdf?: InformeGenerado;
   documentosEncontrados?: DocumentoEncontradoAccion[];
   trabajadoresEncontrados?: TrabajadorEncontradoAccion[];
+  firmasMejoradas?: FirmaMejoradaAccion[];
 }
 
 const STORAGE_KEY = "amiga_ia_chat_v2";
@@ -110,7 +112,7 @@ const MENSAJE_BIENVENIDA: Mensaje = {
   id: "bienvenida",
   rol: "assistant",
   texto:
-    "¡Hola! Soy **Amiga IA Pro**, tu auditora contable, bibliotecaria y copiloto de Fundamiga.\n\nAhora tengo herramientas en tiempo real para:\n- **Auditar meses y continuidad intermensual** (consecutivos, saltos, duplicados y parejas incompletas)\n- **Leer PDFs e imágenes** del archivo o que adjuntes aquí (incluso pantallazos)\n- **Cruzar cédulas y las firmas en Cloudinary** para saber a quién le falta firma o registrar contratistas\n- **Generar Cuentas de Cobro PDF**, **Contratos Word (.docx)** e **Informes Ejecutivos de Auditoría PDF**\n- **Consultar la Biblioteca Legal** y **navegar / crear lotes** directamente en el Gestor\n\n¿Qué revisamos o generamos hoy?",
+    "¡Hola! Soy **Amiga IA Pro**, tu auditora contable, bibliotecaria y copiloto de Fundamiga.\n\nAhora tengo **14 herramientas en tiempo real** para:\n- **Auditar meses y continuidad intermensual** (consecutivos, saltos, duplicados y parejas incompletas)\n- **Leer PDFs e imágenes** del archivo o que adjuntes aquí (incluso pantallazos)\n- **Cruzar cédulas y firmas en Cloudinary** y **mejorar firmas automáticamente** (quitar fondo, blanco y negro y nitidez si no te gustó cómo salió en una cuenta de cobro)\n- **Generar Cuentas de Cobro PDF**, **Contratos Word (.docx)** e **Informes Ejecutivos de Auditoría PDF**\n- **Consultar la Biblioteca Legal** y **navegar / crear lotes** directamente en el Gestor\n\n¿Qué revisamos o generamos hoy?",
 };
 
 function escapeHtml(raw: string): string {
@@ -204,6 +206,7 @@ export function ChatAsistente() {
         navAccion: m.navAccion,
         documentosEncontrados: m.documentosEncontrados,
         trabajadoresEncontrados: m.trabajadoresEncontrados,
+        firmasMejoradas: m.firmasMejoradas,
       }));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
     } catch (_) {}
@@ -583,6 +586,10 @@ export function ChatAsistente() {
         trabajadoresEncontrados:
           acciones?.trabajadoresEncontrados && acciones.trabajadoresEncontrados.length > 0
             ? acciones.trabajadoresEncontrados.slice(0, 6)
+            : undefined,
+        firmasMejoradas:
+          acciones?.firmasMejoradas && acciones.firmasMejoradas.length > 0
+            ? acciones.firmasMejoradas
             : undefined,
       };
 
@@ -1038,7 +1045,7 @@ export function ChatAsistente() {
                       letterSpacing: "0.04em",
                     }}
                   >
-                    PRO · 13 TOOLS
+                    PRO · 14 TOOLS
                   </span>
                 </div>
                 <p
@@ -1321,6 +1328,69 @@ export function ChatAsistente() {
                       </div>
                     )}
 
+                    {/* Tarjetas de Firmas Mejoradas Automáticamente */}
+                    {msg.firmasMejoradas && msg.firmasMejoradas.length > 0 && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
+                        {msg.firmasMejoradas.map((fm, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              background: "#fff",
+                              border: "1.5px solid #a7f3d0",
+                              borderRadius: 12,
+                              padding: "10px 12px",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 8,
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                              <div>
+                                <div style={{ fontSize: 12, fontWeight: 900, color: "#065f46" }}>
+                                  ✨ Firma mejorada · {fm.nombre}
+                                </div>
+                                <div style={{ fontSize: 10, color: "#64748b" }}>
+                                  {fm.resumenAjustes} · {fm.width}×{fm.height}px
+                                </div>
+                              </div>
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 800,
+                                  background: "#d1fae5",
+                                  color: "#065f46",
+                                  padding: "2px 7px",
+                                  borderRadius: 99,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                Guardada
+                              </span>
+                            </div>
+                            <div
+                              style={{
+                                width: "100%",
+                                height: 84,
+                                background: "repeating-conic-gradient(#e2e8f0 0% 25%, #ffffff 0% 50%) 0 0 / 12px 12px",
+                                borderRadius: 9,
+                                border: "1px solid #cbd5e1",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                padding: 6,
+                              }}
+                            >
+                              <img
+                                src={fm.urlNueva}
+                                alt={`Firma mejorada de ${fm.nombre}`}
+                                style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Tarjetas de Cuentas de Cobro PDF */}
                     {msg.archivosPdf && msg.archivosPdf.length > 0 && (
                       <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
@@ -1384,6 +1454,35 @@ export function ChatAsistente() {
                                 >
                                   <Download size={13} /> Descargar PDF
                                 </a>
+                                {arch.firmaUrl && !cargando && (
+                                  <button
+                                    type="button"
+                                    title="Si no te gustó cómo salió la firma, Amiga IA le quita el fondo, la mejora y regenera la cuenta de cobro"
+                                    onClick={() =>
+                                      enviarMensajeTexto(
+                                        `No me gustó cómo salió la firma de ${arch.persona} en esta cuenta de cobro. Mejórala quitándole el fondo, pásala a blanco y negro nítida y vuélveme a generar la cuenta de cobro por $${arch.valor.toLocaleString("es-CO")}.`
+                                      )
+                                    }
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      gap: 4,
+                                      background: "#f0fdf4",
+                                      color: "#047857",
+                                      border: "1px solid #a7f3d0",
+                                      borderRadius: 8,
+                                      padding: "6px 9px",
+                                      fontSize: 11,
+                                      fontWeight: 800,
+                                      cursor: "pointer",
+                                      fontFamily: "inherit",
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <Sparkles size={12} /> Mejorar firma
+                                  </button>
+                                )}
                                 {puedeAdjuntar && (
                                   <button
                                     disabled={arch.adjuntado || isAdjuntando}

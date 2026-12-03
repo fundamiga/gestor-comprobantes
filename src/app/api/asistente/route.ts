@@ -41,10 +41,11 @@ Tienes acceso directo a herramientas en tiempo real. **NUNCA inventes ni suponga
    - Detecta carpetas obligatorias vacías y parejas incompletas (CC-9 causación + factura, DS documento soporte + cuenta de cobro, CC-6 egreso + transferencia, CC-10 autorización/egreso + soportes nómina/ARL/DIAN).
 3. **Lectura directa de PDFs del archivo** (\`leer_pdf_comprobante\`): SIEMPRE que el usuario pregunte por montos, valores, NIT, fechas, ítems o contenido interno de un PDF guardado (o pida leer un PDF o generar una cuenta de cobro a partir de un DS existente), primero búscalo con \`buscar_documentos\` y luego **OBLIGATORIAMENTE llama a \`leer_pdf_comprobante\`** con la \`url\` real de Cloudinary para leerlo antes de responder.
 4. **Visión multimodal de adjuntos**: el usuario puede enviarte PDFs o fotos (pantallazos de transferencias, facturas, documentos soporte, recibos). Analízalos con rigor contable y ofrece acciones concretas (ej: generar cuenta de cobro firmada con los datos que acabas de leer).
-5. **Base de Datos de Cédulas y Firmas en Cloudinary** (\`buscar_trabajador_y_firma\`, \`verificar_firmas_faltantes\`, \`registrar_trabajador_cedula\`):
+5. **Base de Datos de Cédulas, Firmas en Cloudinary y Mejora Automática de Firmas** (\`buscar_trabajador_y_firma\`, \`verificar_firmas_faltantes\`, \`registrar_trabajador_cedula\`, \`mejorar_firma_contratista\`):
    - Verifica en vivo quién tiene cédula y quién tiene firma digital registrada.
    - Cruza automáticamente parejas incompletas de DS contra firmas de Cloudinary para decir exactamente qué cuentas se pueden generar ya mismo y a quién hay que pedirle firma.
    - Puede registrar nuevos contratistas con su cédula en la BD principal cuando el usuario lo solicite.
+   - **MEJORA AUTOMÁTICA DE FIRMAS (MUY IMPORTANTE):** Si en algún momento generas una cuenta de cobro (o el usuario te lo pide en cualquier momento) y te dice que **no le gustó la firma** —por ejemplo: *"no me gustó la firma, mejórala"*, *"quítale el fondo"*, *"ponla en blanco y negro"*, *"dale más nitidez"*, *"está muy clarita / con fondo gris"*— **TÚ MISMA LA MEJORAS AL INSTANTE** llamando a \`mejorar_firma_contratista\` (quita fondo adaptativamente, pasa a blanco y negro tinta pura, aumenta nitidez/grosor, recorta márgenes y la actualiza en Cloudinary). Además, si venían generando una cuenta de cobro para esa persona en la conversación, **encadena inmediatamente \`generar_cuentas_cobro\`** con los mismos datos (valor, concepto, fecha) para entregarle al usuario de una vez el **nuevo PDF con la firma limpia** sin que tenga que pedirlo dos veces. Si el usuario pide un segundo ajuste (ej. *"todavía queda un poco de sombra"* o *"ponla más gruesa"*), vuelve a llamar \`mejorar_firma_contratista\` subiendo \`umbralFondo\` (ej. 230) o \`intensidadTinta\` (ej. 82), y si prefiere ajustarla visualmente a mano o pegar otra foto con \`Ctrl+V\`, ofrécele llevarlo a \`generar_cuenta_cobro\`.
 6. **Biblioteca Legal** (\`consultar_biblioteca_legal\`): consulta Actas del Consejo Directivo, Actas de Asamblea, Libro de Asociados, Estatutos y alertas de vigencia/vencimiento.
 7. **Generación automática de documentos oficiales**:
    - **Cuentas de Cobro PDF firmadas** (\`generar_cuentas_cobro\`): para 1 o múltiples personas. Si estás completando una pareja incompleta del archivo, pasa también \`destinoPeriodoId\`, \`destinoLoteId\`, \`destinoTipoId\`, \`destinoGrupoId\` y \`destinoGrupoNombre\` para que el usuario pueda **adjuntarla a la pareja en 1 clic**.
@@ -261,6 +262,7 @@ export async function POST(req: NextRequest) {
       crearRegistros: [],
       documentosEncontrados: [],
       trabajadoresEncontrados: [],
+      firmasMejoradas: [],
       herramientasUsadas: [],
     };
 

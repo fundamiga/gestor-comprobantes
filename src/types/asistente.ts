@@ -77,6 +77,16 @@ export interface TrabajadorEncontradoAccion {
   firmaUrl: string | null;
 }
 
+export interface FirmaMejoradaAccion {
+  nombre: string;
+  publicId: string;
+  urlAnterior: string;
+  urlNueva: string;
+  width: number;
+  height: number;
+  resumenAjustes: string;
+}
+
 export interface InformeAuditoriaPayload {
   titulo: string;
   subtitulo: string;
@@ -126,6 +136,7 @@ export interface AccionesRecolectadas {
   crearRegistros: CrearRegistroAccion[];
   documentosEncontrados: DocumentoEncontradoAccion[];
   trabajadoresEncontrados: TrabajadorEncontradoAccion[];
+  firmasMejoradas: FirmaMejoradaAccion[];
   informeAuditoria?: InformeAuditoriaPayload;
   herramientasUsadas: { nombre: string; etiqueta: string; detalle?: string }[];
 }
