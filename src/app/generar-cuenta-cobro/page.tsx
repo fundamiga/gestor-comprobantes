@@ -55,6 +55,8 @@ export default function GenerarCuentaCobroPage() {
   const [nuevoFirmaArchivo, setNuevoFirmaArchivo] = useState<File | null>(null);
   const [nuevoFirmaPreview, setNuevoFirmaPreview] = useState<string | null>(null);
   const [reemplazandoPublicId, setReemplazandoPublicId] = useState<string | null>(null);
+  const [reemplazandoUrlActual, setReemplazandoUrlActual] = useState<string | null>(null);
+  const [cargandoFirmaExistente, setCargandoFirmaExistente] = useState(false);
   const [subiendoFirma, setSubiendoFirma] = useState(false);
   const [arrastrandoFirma, setArrastrandoFirma] = useState(false);
   const [filtroGestionFirmas, setFiltroGestionFirmas] = useState("");
@@ -312,6 +314,7 @@ export default function GenerarCuentaCobroPage() {
       setNuevoFirmaArchivo(null);
       setNuevoFirmaPreview(null);
       setReemplazandoPublicId(null);
+      setReemplazandoUrlActual(null);
       setUpImg(null);
       await cargarDatos(true);
     } catch (err: any) { toast.error(err.message); }
@@ -361,10 +364,45 @@ export default function GenerarCuentaCobroPage() {
     setModalGestionFirmas(false);
     setNuevoFirmaNombre(firmaObj.nombre);
     setReemplazandoPublicId(firmaObj.publicId || null);
+    setReemplazandoUrlActual(firmaObj.url);
     setNuevoFirmaArchivo(null);
     setNuevoFirmaPreview(null);
     setUpImg(null);
     setModalFirma(true);
+  };
+
+  // Cargar la firma actual desde la nube (vía proxy seguro sin problemas CORS) directamente en el EditorFirma
+  const handleEditarFirmaExistente = async (firmaObj: { nombre: string; url: string; publicId?: string | null }) => {
+    setCargandoFirmaExistente(true);
+    const toastId = toast.loading(`Cargando firma actual de "${firmaObj.nombre}" en el editor...`);
+    try {
+      const cleanUrl = firmaObj.url.split("?")[0];
+      const res = await fetch(`/api/proxy-firma?url=${encodeURIComponent(cleanUrl)}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("No se pudo descargar la firma actual para editarla");
+      const blob = await res.blob();
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+
+      setModalGestionFirmas(false);
+      setFirmaVistaPrevia(null);
+      setNuevoFirmaNombre(firmaObj.nombre);
+      setReemplazandoPublicId(firmaObj.publicId || null);
+      setReemplazandoUrlActual(firmaObj.url);
+      setOriginalFileName(`${firmaObj.nombre.replace(/\s+/g, "_")}.png`);
+      setEditorDestino("modal_nube");
+      setUpImg(dataUrl);
+      setModalFirma(true);
+      setModalEditorFirma(true);
+      toast.success("Firma lista para recortar, limpiar fondo o dar nitidez.", { id: toastId });
+    } catch (err: any) {
+      toast.error(err.message || "Error abriendo la firma en el editor", { id: toastId });
+    } finally {
+      setCargandoFirmaExistente(false);
+    }
   };
 
   const handleAgregarProveedor = async () => {
@@ -481,7 +519,7 @@ export default function GenerarCuentaCobroPage() {
               <button onClick={() => { setFiltroGestionFirmas(""); setModalGestionFirmas(true); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#fef2f2", border: "1.5px solid #fecaca", borderRadius: 14, color: "#dc2626", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
                 <ImageIcon size={16} /> Gestionar Firmas
               </button>
-              <button onClick={() => { setNuevoFirmaNombre(""); setNuevoFirmaArchivo(null); setNuevoFirmaPreview(null); setReemplazandoPublicId(null); setUpImg(null); setModalFirma(true); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 14, color: "#1d4ed8", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
+              <button onClick={() => { setNuevoFirmaNombre(""); setNuevoFirmaArchivo(null); setNuevoFirmaPreview(null); setReemplazandoPublicId(null); setReemplazandoUrlActual(null); setUpImg(null); setModalFirma(true); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 16px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 14, color: "#1d4ed8", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s" }}>
                 <PenTool size={16} /> Subir Firma
               </button>
             </div>
@@ -691,10 +729,13 @@ export default function GenerarCuentaCobroPage() {
                       <button onClick={() => setFirmaVistaPrevia(f)} style={{ background: "#f0fdf4", color: "#16a34a", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Ver Firma">
                         <Eye size={14} />
                       </button>
-                      <button disabled={procesandoAccion} onClick={() => handleReemplazarFirma(f)} style={{ background: "#eff6ff", color: "#3b82f6", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Reemplazar Firma">
+                      <button disabled={procesandoAccion || cargandoFirmaExistente} onClick={() => handleEditarFirmaExistente(f)} style={{ background: "#ecfdf5", color: "#059669", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Mejorar firma actual (quitar fondo, B/N, nitidez, recorte)">
+                        <Wand2 size={14} />
+                      </button>
+                      <button disabled={procesandoAccion || cargandoFirmaExistente} onClick={() => handleReemplazarFirma(f)} style={{ background: "#eff6ff", color: "#3b82f6", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Editar o Reemplazar Firma">
                         <Edit2 size={14} />
                       </button>
-                      <button disabled={procesandoAccion} onClick={() => handleEliminarFirmaCloud(f)} style={{ background: "#fef2f2", color: "#ef4444", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Eliminar Firma">
+                      <button disabled={procesandoAccion || cargandoFirmaExistente} onClick={() => handleEliminarFirmaCloud(f)} style={{ background: "#fef2f2", color: "#ef4444", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", display: "flex" }} title="Eliminar Firma">
                         <Trash2 size={14} />
                       </button>
                     </div>
@@ -764,16 +805,23 @@ export default function GenerarCuentaCobroPage() {
                   style={{ maxWidth: "100%", maxHeight: 260, objectFit: "contain", borderRadius: 8, filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.12))" }}
                 />
               </div>
-              <div style={{ display: "flex", gap: 10, width: "100%" }}>
+              <div style={{ display: "flex", gap: 8, width: "100%", flexWrap: "wrap" }}>
+                <button
+                  disabled={cargandoFirmaExistente}
+                  onClick={() => handleEditarFirmaExistente(firmaVistaPrevia)}
+                  style={{ flex: 1, minWidth: 130, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 14px", background: "#ecfdf5", border: "1.5px solid #a7f3d0", borderRadius: 12, color: "#047857", fontWeight: 800, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit" }}
+                >
+                  <Wand2 size={14} /> Mejorar actual
+                </button>
                 <button
                   onClick={() => { const f = firmaVistaPrevia; setFirmaVistaPrevia(null); handleReemplazarFirma(f); }}
-                  style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 16px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 12, color: "#1d4ed8", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}
+                  style={{ flex: 1, minWidth: 115, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 14px", background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: 12, color: "#1d4ed8", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit" }}
                 >
                   <Edit2 size={14} /> Reemplazar
                 </button>
                 <button
                   onClick={() => { const f = firmaVistaPrevia; setFirmaVistaPrevia(null); handleEliminarFirmaCloud(f); }}
-                  style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 16px", background: "#fef2f2", border: "1.5px solid #fecaca", borderRadius: 12, color: "#dc2626", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}
+                  style={{ flex: 1, minWidth: 100, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 14px", background: "#fef2f2", border: "1.5px solid #fecaca", borderRadius: 12, color: "#dc2626", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit" }}
                 >
                   <Trash2 size={14} /> Eliminar
                 </button>
@@ -795,18 +843,64 @@ export default function GenerarCuentaCobroPage() {
                 </div>
                 <div>
                   <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: "#0f172a" }}>
-                    {reemplazandoPublicId ? "Reemplazar Firma" : "Subir / Reemplazar Firma"}
+                    {reemplazandoPublicId ? "Editar / Reemplazar Firma" : "Subir / Reemplazar Firma"}
                   </h2>
                   <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "#64748b" }}>
-                    Recorta, quita el fondo, mejora nitidez o pega con Ctrl+V
+                    Mejora la firma actual o reemplázala subiendo / pegando con Ctrl+V
                   </p>
                 </div>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 14, overflowY: "auto", paddingRight: 4 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <label style={{ fontSize: 13, fontWeight: 700, color: "#475569" }}>Nombre de la persona *</label>
                   <input type="text" value={nuevoFirmaNombre} onChange={(e) => setNuevoFirmaNombre(e.target.value)} placeholder="Ej. Maria Lopez" style={inputStyle} />
                 </div>
+
+                {/* Si estamos editando una firma que ya existe y aún no se ha editado/reemplazado, ofrecer editar la actual directo */}
+                {reemplazandoUrlActual && !nuevoFirmaPreview && (
+                  <div style={{ background: "#f8fafc", border: "1.5px solid #e2e8f0", borderRadius: 14, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontSize: 12, fontWeight: 800, color: "#334155" }}>Firma actual en la nube</span>
+                      <span style={{ fontSize: 10.5, color: "#64748b" }}>Puedes mejorarla o subir una nueva abajo</span>
+                    </div>
+                    <div style={{ width: "100%", height: 86, background: "repeating-conic-gradient(#e2e8f0 0% 25%, #ffffff 0% 50%) 0 0 / 12px 12px", borderRadius: 10, border: "1px solid #cbd5e1", display: "flex", alignItems: "center", justifyContent: "center", padding: 6 }}>
+                      <img src={reemplazandoUrlActual} alt={nuevoFirmaNombre} style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cargandoFirmaExistente}
+                      onClick={() =>
+                        handleEditarFirmaExistente({
+                          nombre: nuevoFirmaNombre,
+                          url: reemplazandoUrlActual,
+                          publicId: reemplazandoPublicId,
+                        })
+                      }
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 7,
+                        padding: "9px 14px",
+                        background: "linear-gradient(135deg, #059669, #10b981)",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 10,
+                        fontSize: 12.5,
+                        fontWeight: 800,
+                        cursor: cargandoFirmaExistente ? "not-allowed" : "pointer",
+                        fontFamily: "inherit",
+                        boxShadow: "0 3px 10px rgba(16,185,129,0.25)",
+                      }}
+                    >
+                      {cargandoFirmaExistente ? (
+                        <><Loader2 size={14} className="animate-spin" /> Cargando firma en el editor...</>
+                      ) : (
+                        <><Wand2 size={14} /> Mejorar / Editar esta firma actual (quitar fondo, B/N, nitidez)</>
+                      )}
+                    </button>
+                  </div>
+                )}
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
