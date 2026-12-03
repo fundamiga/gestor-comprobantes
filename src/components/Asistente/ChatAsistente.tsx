@@ -7,7 +7,6 @@ import {
   Send,
   Loader2,
   Download,
-  Bot,
   User,
   ExternalLink,
   Sparkles,
@@ -950,21 +949,56 @@ export function ChatAsistente() {
           bottom: 24,
           right: 24,
           zIndex: 1000,
-          width: 58,
-          height: 58,
+          width: 62,
+          height: 62,
           borderRadius: "50%",
-          background: "linear-gradient(135deg, #10b981 0%, #047857 100%)",
-          border: "2px solid rgba(255,255,255,0.35)",
+          background: abierto
+            ? "linear-gradient(135deg, #10b981 0%, #047857 100%)"
+            : "#ffffff",
+          border: abierto
+            ? "2px solid rgba(255,255,255,0.35)"
+            : "2.5px solid #10b981",
+          padding: 0,
+          overflow: "visible",
           cursor: "pointer",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          boxShadow: "0 10px 28px rgba(5, 150, 105, 0.45)",
+          boxShadow: "0 10px 28px rgba(5, 150, 105, 0.42)",
           transition: "transform 0.15s ease",
         }}
         title="Amiga IA Pro — Auditora y Copiloto Contable"
       >
-        {abierto ? <X size={24} color="#fff" /> : <Sparkles size={24} color="#fff" />}
+        {abierto ? (
+          <X size={24} color="#fff" />
+        ) : (
+          <>
+            <img
+              src="/amiga-avatar.webp"
+              alt="Amiga IA Fundamiga"
+              style={{
+                width: "100%",
+                height: "100%",
+                borderRadius: "50%",
+                objectFit: "cover",
+                display: "block",
+              }}
+            />
+            <span
+              style={{
+                position: "absolute",
+                bottom: 2,
+                right: 2,
+                width: 13,
+                height: 13,
+                borderRadius: "50%",
+                background: "#10b981",
+                border: "2px solid #ffffff",
+                boxShadow: "0 1px 4px rgba(0,0,0,0.25)",
+              }}
+            />
+          </>
+        )}
       </button>
 
       {/* Panel de chat */}
@@ -1040,17 +1074,21 @@ export function ChatAsistente() {
             >
               <div
                 style={{
-                  width: 38,
-                  height: 38,
-                  background: "rgba(255,255,255,0.2)",
-                  borderRadius: 12,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
+                  width: 42,
+                  height: 42,
+                  background: "#ffffff",
+                  borderRadius: "50%",
+                  overflow: "hidden",
+                  border: "2px solid rgba(255,255,255,0.88)",
+                  boxShadow: "0 3px 10px rgba(0,0,0,0.18)",
                   flexShrink: 0,
                 }}
               >
-                <Bot size={21} color="#fff" />
+                <img
+                  src="/amiga-avatar.webp"
+                  alt="Amiga IA"
+                  style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                />
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1190,17 +1228,20 @@ export function ChatAsistente() {
                   {msg.rol === "assistant" && (
                     <div
                       style={{
-                        width: 28,
-                        height: 28,
-                        background: "linear-gradient(135deg, #d1fae5, #a7f3d0)",
+                        width: 30,
+                        height: 30,
+                        background: "#ffffff",
                         borderRadius: "50%",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
+                        overflow: "hidden",
+                        border: "1.5px solid #a7f3d0",
                         flexShrink: 0,
                       }}
                     >
-                      <Bot size={14} style={{ color: "#047857" }} />
+                      <img
+                        src="/amiga-avatar.webp"
+                        alt="Amiga IA"
+                        style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                      />
                     </div>
                   )}
 
@@ -1744,16 +1785,20 @@ export function ChatAsistente() {
                 <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "flex-end" }}>
                   <div
                     style={{
-                      width: 28,
-                      height: 28,
-                      background: "#d1fae5",
+                      width: 30,
+                      height: 30,
+                      background: "#ffffff",
                       borderRadius: "50%",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
+                      overflow: "hidden",
+                      border: "1.5px solid #a7f3d0",
+                      flexShrink: 0,
                     }}
                   >
-                    <Bot size={14} style={{ color: "#059669" }} />
+                    <img
+                      src="/amiga-avatar.webp"
+                      alt="Amiga IA"
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    />
                   </div>
                   <div
                     style={{

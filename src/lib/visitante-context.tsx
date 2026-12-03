@@ -10,7 +10,7 @@ import {
 } from "react";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { Sparkles, X } from "lucide-react";
+import { X } from "lucide-react";
 import { PanelAccesos } from "@/components/accesos/PanelAccesos";
 
 const DEVICE_ID_STORAGE_KEY = "fundamiga_device_id_v1";
@@ -242,20 +242,32 @@ export function VisitanteProvider({ children }: { children: ReactNode }) {
               maxWidth: "min(460px, calc(100vw - 32px))",
             }}
           >
-            <div
+            <motion.div
+              initial={{ scale: 0.72, rotate: -10 }}
+              animate={{ scale: 1, rotate: 0 }}
+              transition={{ type: "spring", stiffness: 420, damping: 20, delay: 0.08 }}
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: 11,
-                background: "rgba(255,255,255,0.2)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
+                width: 50,
+                height: 50,
+                borderRadius: "50%",
+                overflow: "hidden",
+                border: "2.5px solid rgba(255,255,255,0.92)",
+                background: "#fff",
+                boxShadow: "0 4px 14px rgba(0,0,0,0.22)",
                 flexShrink: 0,
               }}
             >
-              <Sparkles size={18} color="#fff" />
-            </div>
+              <img
+                src="/amiga-avatar.webp"
+                alt="Amiga IA Fundamiga"
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  display: "block",
+                }}
+              />
+            </motion.div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 14.5, fontWeight: 900, lineHeight: 1.2 }}>
                 {tituloSaludo}
