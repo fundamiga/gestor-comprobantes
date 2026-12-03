@@ -33,6 +33,7 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { useAsistenteContext } from "@/lib/asistente-context";
+import { useVisitante } from "@/lib/visitante-context";
 import { MESES, TIPOS_DOCUMENTO } from "@/lib/constantes";
 import { uid } from "@/lib/utils";
 import { subirACloudinary } from "@/lib/cloudinary";
@@ -150,6 +151,7 @@ function fileToBase64(file: File): Promise<string> {
 
 export function ChatAsistente() {
   const router = useRouter();
+  const { nombre: nombreVisitante } = useVisitante();
   const {
     periodos,
     periodoActivoId,
@@ -178,6 +180,24 @@ export function ChatAsistente() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
+
+  // Personalizar el saludo de bienvenida si se reconoció al visitante por equipo/IP
+  useEffect(() => {
+    if (!nombreVisitante) return;
+    setMensajes((prev) =>
+      prev.map((m) =>
+        m.id === "bienvenida"
+          ? {
+              ...m,
+              texto: MENSAJE_BIENVENIDA.texto.replace(
+                "¡Hola! Soy **Amiga IA Pro**",
+                `¡Hola **${nombreVisitante}**! Soy **Amiga IA Pro**`
+              ),
+            }
+          : m
+      )
+    );
+  }, [nombreVisitante]);
 
   // Restaurar historial ligero desde localStorage
   useEffect(() => {
@@ -494,6 +514,7 @@ export function ChatAsistente() {
           periodos,
           periodoActivoId,
           vistaActual,
+          nombreUsuario: nombreVisitante || null,
           adjunto: adjuntoActual
             ? {
                 nombre: adjuntoActual.nombre,

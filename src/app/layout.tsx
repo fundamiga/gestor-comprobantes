@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Toaster } from "sonner";
+import { VisitanteProvider } from "@/lib/visitante-context";
 
 export const metadata: Metadata = {
   title: "Gestor de Comprobantes — Fundamiga",
@@ -15,7 +16,7 @@ export default function RootLayout({
   return (
     <html lang="es">
       <body>
-        {children}
+        <VisitanteProvider>{children}</VisitanteProvider>
         <Toaster richColors position="top-right" closeButton />
       </body>
     </html>

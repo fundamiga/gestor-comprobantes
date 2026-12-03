@@ -22,9 +22,11 @@ import {
   AlertCircle,
   PenTool,
   Database,
+  Wifi,
 } from "lucide-react";
 import Link from "next/link";
 import { useComprobantes } from "@/hooks/useComprobantes";
+import { useVisitante } from "@/lib/visitante-context";
 import { MESES, TIPOS_DOCUMENTO } from "@/lib/constantes";
 import { motion } from "framer-motion";
 import { calcularEstadoLote, analizarConsecutivos } from "@/lib/utils";
@@ -224,6 +226,7 @@ function DriveSidebar({
   onAbrirLegal: () => void;
   onNuevoPeriodo: () => void;
 }) {
+  const { nombre: nombreVisitante, abrirPanelAccesos } = useVisitante();
   const todosLotes = periodos.flatMap((p) => p.lotes);
   const totalLotes = todosLotes.length;
   const totalCompletos = todosLotes.filter((l) => calcularEstadoLote(l) === "completo").length;
@@ -469,6 +472,22 @@ function DriveSidebar({
             </div>
             <div style={{ fontSize: 10, color: "#94a3b8" }}>
               Auditar secuencias y parejas
+            </div>
+          </div>
+        </button>
+
+        <button
+          onClick={abrirPanelAccesos}
+          className="drive-nav-item"
+          style={{ marginTop: 4 }}
+        >
+          <Wifi size={17} style={{ color: "#60a5fa" }} />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#f1f5f9" }}>
+              {nombreVisitante ? `Hola, ${nombreVisitante}` : "Visitantes & IPs"}
+            </div>
+            <div style={{ fontSize: 10, color: "#94a3b8" }}>
+              {nombreVisitante ? "Gestionar equipos y saludos" : "Identificar equipos e IPs"}
             </div>
           </div>
         </button>

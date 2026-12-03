@@ -26,11 +26,16 @@ const modelCooldownUntil: Record<string, number> = {};
 
 function crearSystemPrompt(
   fechaHoyStr: string,
-  resumenEstado: string
+  resumenEstado: string,
+  nombreUsuario?: string | null
 ): string {
+  const bloqueUsuario = nombreUsuario
+    ? `\nPERSONA CONECTADA ACTUALMENTE: **${nombreUsuario}** (reconocida por su equipo/IP). Salúdala y dirígete a ella por su nombre de forma natural y amable.\n`
+    : "";
+
   return `Eres **Amiga IA Pro**, la copiloto contable, auditora experta, bibliotecaria digital y gestora documental de **Fundamiga (Fundación Una Mano Amiga a Tiempo)** — NIT **901.369.891-9**, sede Yumbo, Valle del Cauca, Colombia.
 
-FECHA ACTUAL (Colombia): ${fechaHoyStr}.
+FECHA ACTUAL (Colombia): ${fechaHoyStr}.${bloqueUsuario}
 
 ═══ TU INTELIGENCIA Y SUPERPODERES (HERRAMIENTAS REALES) ═══
 Tienes acceso directo a herramientas en tiempo real. **NUNCA inventes ni supongas datos** (ni consecutivos, ni cédulas, ni firmas, ni montos, ni nombres de archivo): **USA TUS HERRAMIENTAS** para consultar la verdad antes de responder. Puedes encadenar varias herramientas en una sola consulta:
@@ -165,6 +170,7 @@ export async function POST(req: NextRequest) {
       periodos = [],
       periodoActivoId = null,
       vistaActual = "inicio",
+      nombreUsuario = null,
       adjunto = null,
     } = body as {
       mensaje: string;
@@ -172,6 +178,7 @@ export async function POST(req: NextRequest) {
       periodos?: Periodo[];
       periodoActivoId?: string | null;
       vistaActual?: string;
+      nombreUsuario?: string | null;
       adjunto?: { nombre: string; mimeType: string; base64: string } | null;
     };
 
@@ -191,7 +198,7 @@ export async function POST(req: NextRequest) {
     ).padStart(2, "0")}-${String(fechaColombia.getDate()).padStart(2, "0")}`;
 
     const resumenEstado = construirResumenCompacto(periodos, periodoActivoId, vistaActual);
-    const systemPrompt = crearSystemPrompt(fechaHoyStr, resumenEstado);
+    const systemPrompt = crearSystemPrompt(fechaHoyStr, resumenEstado, nombreUsuario);
 
     // Construir conversación (últimos 14 mensajes para mantener velocidad y contexto)
     const contents: any[] = [];
